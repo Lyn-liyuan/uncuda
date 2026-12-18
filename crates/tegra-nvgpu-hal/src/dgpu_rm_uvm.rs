@@ -1642,13 +1642,19 @@ impl DgpuRmUvmDriver {
             };
         }
 
-        unsafe {
+        let heap_res = unsafe {
             sys_ioctl(
                 self.ctl_fd,
                 iowr::<NvOs32Params>(NV_IOCTL_MAGIC, NV_ESC_RM_VID_HEAP_CONTROL),
                 (&mut heap as *mut NvOs32Params) as usize,
                 "NV_ESC_RM_VID_HEAP_CONTROL",
-            )?;
+            )
+        };
+        if let Err(e) = heap_res {
+            if use_vidmem {
+                return self.alloc_unified_at(target_va, size_bytes, false, is_userd_notifier);
+            }
+            return Err(e);
         }
         let actual_h_mem = if heap.words[11] != 0 {
             heap.words[11]
@@ -1716,6 +1722,9 @@ impl DgpuRmUvmDriver {
         if map_res.is_err() || map_p.status != 0 {
             let _ = sys_close(map_fd);
             unsafe { rm_free_obj(self.ctl_fd, self.h_client, self.h_device, actual_h_mem) };
+            if use_vidmem {
+                return self.alloc_unified_at(target_va, size_bytes, false, is_userd_notifier);
+            }
             return Err(SysError::new(22, "NV_ESC_RM_MAP_MEMORY failed"));
         }
 

@@ -12,7 +12,7 @@ RAID_ROOT="${UNCUDA_RAID_DIR:-/raid/uncuda}"
 CONTAINER_NAME="${UNCUDA_CONTAINER_NAME:-uncuda-dgx-v100}"
 GPU_INDEX="${UNCUDA_GPU_INDEX:-0}"
 SM_ARCH="${UNCUDA_SM_ARCH:-sm_70}"
-VARIANTS="${UNCUDA_VARIANTS:-nano small medium seg-nano seg-small seg-medium}"
+VARIANTS="${UNCUDA_VARIANTS:-nano small medium large seg-nano seg-small seg-medium seg-large}"
 WARMUP="${UNCUDA_WARMUP:-15}"
 ITERS="${UNCUDA_ITERS:-20}"
 
