@@ -13,7 +13,7 @@ CONTAINER_NAME="${UNCUDA_CONTAINER_NAME:-uncuda-dgx-v100}"
 GPU_INDEX="${UNCUDA_GPU_INDEX:-0}"
 SM_ARCH="${UNCUDA_SM_ARCH:-sm_70}"
 VARIANTS="${UNCUDA_VARIANTS:-nano small medium seg-nano seg-small seg-medium}"
-WARMUP="${UNCUDA_WARMUP:-5}"
+WARMUP="${UNCUDA_WARMUP:-15}"
 ITERS="${UNCUDA_ITERS:-20}"
 
 SSH_OPTS=(-o BatchMode=yes -o ConnectTimeout=15 -o ServerAliveInterval=15 -o ServerAliveCountMax=3)
@@ -36,7 +36,7 @@ ssh "${SSH_OPTS[@]}" "${TARGET_HOST}" "timeout 300 docker exec \"${CONTAINER_NAM
   cargo build --release --target x86_64-unknown-linux-musl -p uncuda
   BIN=/raid_cache/target/x86_64-unknown-linux-musl/release/uncuda
   ls -lh \"\$BIN\"
-  file \"\$BIN\"
+  (file \"\$BIN\" 2>/dev/null || readelf -h \"\$BIN\" | grep -E \"Class:|Type:|Machine:\")
   (ldd \"\$BIN\" 2>&1 || true)
 '"
 

@@ -17,9 +17,7 @@ exclude = [
 version = "0.1.0"
 edition = "2024"
 license = "Apache-2.0"
-authors = ["Uncuda Contributors"]
 repository = "https://github.com/Lyn-liyuan/uncuda"
-homepage = "https://github.com/Lyn-liyuan/uncuda"
 
 [profile.release]
 opt-level = 3

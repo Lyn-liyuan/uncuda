@@ -67,6 +67,7 @@ const NV0000_CTRL_CMD_GPU_ATTACH_IDS: u32 = 0x0000_0214;
 const NV0000_CTRL_CMD_OS_UNIX_EXPORT_OBJECT_TO_FD: u32 = 0x0000_0d01;
 const NV2080_CTRL_CMD_GPU_GET_SHORT_NAME_STRING: u32 = 0x2080_0111;
 const NV2080_CTRL_CMD_GPU_GET_GID_INFO: u32 = 0x2080_014a;
+const NV2080_CTRL_CMD_FB_GET_INFO_V2: u32 = 0x2080_1303;
 const NV2080_CTRL_CMD_MC_GET_ARCH_INFO: u32 = 0x2080_1701;
 const NVA06C_CTRL_CMD_GPFIFO_SCHEDULE: u32 = 0xa06c_0101;
 const NVC36F_CTRL_GPFIFO_SCHEDULE: u32 = 0xc36f_0101;
@@ -724,13 +725,37 @@ fn query_subdevice_arch_and_uuid(
         )
     };
 
+    // Query true physical HBM2/VRAM size in KiB via `NV2080_CTRL_CMD_FB_GET_INFO_V2` (`0x20801303`, 436B)
+    // because `NvIoctlCardInfo.fb_size` reports only the 256 MiB PCIe BAR1 aperture on V100.
+    let mut fb_info = [0u32; 109];
+    fb_info[0] = 1; // fbInfoListSize = 1
+    fb_info[1] = 0x0000_0009; // NV2080_CTRL_FB_INFO_INDEX_RAM_SIZE (KiB)
+    let vram_bytes = if unsafe {
+        rm_ctrl(
+            ctl_fd,
+            h_client,
+            h_subdev,
+            NV2080_CTRL_CMD_FB_GET_INFO_V2,
+            fb_info.as_mut_ptr() as usize,
+            436,
+            "NV2080_CTRL_CMD_FB_GET_INFO_V2",
+        )
+    }
+    .is_ok()
+        && fb_info[2] > 0
+    {
+        (fb_info[2] as u64) * 1024
+    } else {
+        fb_size_bytes
+    };
+
     let ch = GpuCharacteristics {
         arch,
         impl_id,
         rev,
         num_gpc,
         l2_cache_size: l2_bytes,
-        on_board_video_memory_size: fb_size_bytes,
+        on_board_video_memory_size: vram_bytes,
         num_tpc_per_gpc: tpc_per_gpc,
         bus_type: 1, // PCIe / NVLink dGPU
         big_page_size: 65536,
@@ -1424,12 +1449,13 @@ impl DgpuRmUvmDriver {
         };
 
         // Allocate `2 MiB` GPFIFO + `USERD` (`+0x2000`) slab in HBM2 `VIDMEM` (matching `libcuda.so` GV100 layout
-        // and avoiding PCIe sysmem `GP_PUT` ordering hazards noted in `uvm_channel.c:1383`!), plus 4 KiB error notifier
+        // and avoiding PCIe sysmem `GP_PUT` ordering hazards noted in `uvm_channel.c:1383`!), plus 4 KiB error notifier,
+        // and carve a `128 MiB` UVM channel VA window for 80-SM Volta GR ctxsw/preemption/PM resources.
         let gpfifo_va = va_alloc_2mb(0x20_0000)?;
         let gpfifo_alloc = drv.alloc_unified_at(gpfifo_va, 0x20_0000, true, false)?;
         let err_notifier_alloc = drv.alloc_unified_at(0, 0x1000, false, true)?;
-        let chan_uvm_base = va_alloc_2mb(0x20_0000)?;
-        let chan_uvm_len = 0x20_0000u64;
+        let chan_uvm_len = 0x0800_0000u64; // 128 MiB channel resource VA window
+        let chan_uvm_base = va_alloc_2mb(chan_uvm_len)?;
 
         let mut ch_parms = NvChannelGpfifoAllocParams {
             h_object_error: err_notifier_alloc.h_memory,
@@ -1520,24 +1546,37 @@ impl DgpuRmUvmDriver {
             )?;
         }
         if reg_ch.rm_status != 0 {
-            return Err(SysError::new(22, "UVM_REGISTER_CHANNEL returned non-zero rmStatus"));
+            return Err(SysError::new(
+                (reg_ch.rm_status & 0x7fff_ffff) as i32,
+                "UVM_REGISTER_CHANNEL returned non-zero rmStatus",
+            ));
         }
         drv.chan_uvm_base = chan_uvm_base;
         drv.chan_uvm_len = chan_uvm_len;
 
-        // Enable `KEPLER_CHANNEL_GROUP_A` runlist scheduling (`NVA06C_CTRL_CMD_GPFIFO_SCHEDULE`)
-        let mut enable_tsg = [1u8, 0u8, 0u8, 0u8];
-        unsafe {
-            rm_ctrl(
-                ctl_fd,
-                h_client,
-                h_tsg,
-                NVA06C_CTRL_CMD_GPFIFO_SCHEDULE,
-                enable_tsg.as_mut_ptr() as usize,
-                1,
-                "NVA06C_CTRL_CMD_GPFIFO_SCHEDULE",
-            )?;
+        // Enable `KEPLER_CHANNEL_GROUP_A` runlist scheduling (`NVA06C_CTRL_CMD_GPFIFO_SCHEDULE`:
+        // `NVA06C_CTRL_GPFIFO_SCHEDULE_PARAMS { bEnable: NvBool, bSkipSubmit: NvBool }` = 2B on 530.x)
+        let mut sched_res = Err(SysError::new(58, "NVA06C_CTRL_CMD_GPFIFO_SCHEDULE"));
+        for &sz in &[2u32, 4u32, 1u32, 8u32] {
+            let mut enable_tsg = [1u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8];
+            let r = unsafe {
+                rm_ctrl(
+                    ctl_fd,
+                    h_client,
+                    h_tsg,
+                    NVA06C_CTRL_CMD_GPFIFO_SCHEDULE,
+                    enable_tsg.as_mut_ptr() as usize,
+                    sz,
+                    "NVA06C_CTRL_CMD_GPFIFO_SCHEDULE",
+                )
+            };
+            if r.is_ok() {
+                sched_res = Ok(());
+                break;
+            }
+            sched_res = r;
         }
+        sched_res?;
 
         Ok(drv)
     }

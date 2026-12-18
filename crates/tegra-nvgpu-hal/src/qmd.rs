@@ -308,8 +308,9 @@ pub fn encode_qmd_v02_02(desc: &QmdLaunchDesc, sm_arch: u32) -> [u32; 64] {
 
     // Word 29 (0x74): barrier_count[31:27] | shader_local_memory_high_size[23:0]
     qmd[29] = (desc.barrier_count.max(1) & 0x1f) << 27;
-    // Word 30 (0x78): shader_local_memory_crs_size (0x640 on Volta)
-    qmd[30] = 0x0000_0640;
+    // Word 30 (0x78): shader_local_memory_crs_size = 0 (all bare-SASS kernels are zero-stack leaf
+    // kernels without CALL/RET, avoiding libcuda's 250 MiB 80-SM CRS HBM2 reservation & SKEDCHECK05)
+    qmd[30] = 0x0000_0000;
     // Word 31 (0x7C): sass_version (e.g. 0x70 for SM 7.0, 0x72 for SM 7.2)
     let sass_bcd = (((sm_arch / 10) & 0xf) << 4) | ((sm_arch % 10) & 0xf);
     qmd[31] = sass_bcd << 24;
@@ -423,7 +424,7 @@ mod tests {
         assert_eq!(qmd[24], 0x8000_0002);
         assert_eq!(qmd[25], 0x0000_0006);
         assert_eq!(qmd[29], 0x0800_0000);
-        assert_eq!(qmd[30], 0x0000_0640);
+        assert_eq!(qmd[30], 0x0000_0000);
         assert_eq!(qmd[31], 0x7000_0000);
         assert_eq!(qmd[32], 0x2623_0000);
         assert_eq!(qmd[33], 0x0c84_7f12);

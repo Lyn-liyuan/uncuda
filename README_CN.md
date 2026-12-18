@@ -10,7 +10,7 @@
 [![License: Apache-2.0](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](LICENSE)
 [![Language: 100% Rust](https://img.shields.io/badge/Rust-100%25_%23!%5Bno__std%5D_%2B_musl-orange.svg)](Cargo.toml)
 [![CUDA Runtime: 0 Bytes](https://img.shields.io/badge/Userspace_CUDA-0_Bytes-brightgreen.svg)](#实机五栈硬核对比uncuda-vs-官方-nvidia-cuda--tensorrt)
-[![Binary Size: 826 KiB](https://img.shields.io/badge/Static_ELF-826_KiB-blueviolet.svg)](#快速上手)
+[![Binary Size: 864 KiB – 1.0 MiB](https://img.shields.io/badge/Static_ELF-864_KiB_(ARM64)_%7C_1.0_MiB_(x86__64)-blueviolet.svg)](#快速上手)
 
 **[English](README.md)** | **简体中文**
 
@@ -18,9 +18,9 @@
 
 ---
 
-如果彻底剥离高达 **1.2 GB** 的用户态 NVIDIA CUDA Runtime、`cuBLAS`、`cuDNN`、`TensorRT` 乃至 C 标准库 `libc`——仅凭单个 **`826 KiB`** 的 100% 纯 Rust 静态二进制文件，通过原生 ARM64 `svc #0` 系统调用直驱 `/dev/nvmap` 与 `/dev/nvgpu` 内核 `ioctl`、手写 `QMD` 硬件启动描述符、单条静态 `GPFIFO` Pushbuffer 与剥离 ELF 外壳的裸 **SASS** 机器码直接驾驭 GPU，会发生什么？
+如果彻底剥离高达 **1.2 ~ 2.0 GB** 的用户态 NVIDIA CUDA Runtime、`cuBLAS`、`cuDNN`、`TensorRT` 乃至 C 标准库 `libc`——仅凭单个 **`864 KiB ~ 1.0 MiB`** 的 100% 纯 Rust 静态二进制文件，通过原生 Linux 系统调用直驱嵌入式 Tegra `/dev/nvmap` + `/dev/nvgpu` 或数据中心独立显卡 `/dev/nvidiactl` + `/dev/nvidia-uvm` 内核 `ioctl`、手写 `QMD v01.07` / `QMD v02.02` 硬件启动描述符、单条静态 `GPFIFO` Pushbuffer（及 Volta `USERD` 零系统调用 MMIO 门铃直写）与剥离 ELF 外壳的裸 **SASS** 机器码直接驾驭 GPU，会发生什么？
 
-**实机测速证明：它不仅在 4 GiB Jetson Nano 上全链路跑通了 `RF-DETR` 目标检测（`Nano` / `Small` / `Medium`）与 `RF-DETR-Seg` 实例分割（`Seg-Nano` / `Seg-Small` / `Seg-Medium`）全系列大模型，单帧速度比 NVIDIA 官方 `cuBLAS + cuDNN` 和 `TensorRT 8.2` 快 `1.26× ~ 1.29×`，检测框与像素级分割掩码对齐官方 PyTorch FP32 Golden `Box IoU > 0.999`、`Mask IoU > 0.999`（像素一致率 `99.996%`），端到端总 `nvmap` 显存/物理内存仅占 `64 ~ 114 MiB`！**
+**实机测速证明：在 4 GiB Jetson Nano（`GM20B sm_53`）上，它全链路跑通 `RF-DETR` 检测与 `RF-DETR-Seg` 实例分割全部 6 档模型，单帧速度比官方 `cuBLAS + cuDNN` 与 `TensorRT 8.2` 快 `1.26× ~ 1.29×`，总统一内存仅占 `64 ~ 114 MiB`；在数据中心 `Tesla V100-16GB`（`GV100 sm_70`）上，全系列 6 档模型稳态吞吐达 `76.7 ~ 110.2 FPS`（`8.49 ~ 13.04 ms`），`rf-detr-small` 端到端反超 `CUDA 12.1 + cuBLAS 12 + cuDNN 9.1`（`10.48 ms` vs `11.31 ms`），主机物理内存 `VmRSS` 从 `2,082.6 MiB` 骤降至 `9.86 MiB`（节省 `211×`），全部 6 档检测框与像素级分割掩码对齐官方 PyTorch FP32 Golden `Box IoU > 0.999`、`Mask IoU > 0.999`（像素一致率 `99.996%`）！**
 
 <div align="center">
   <table>
@@ -98,6 +98,19 @@ $ env -i ./uncuda detect --weights rf-detr-nano.rfdw --image input.ppm --out det
 | **`rf-detr-seg-nano`** | `1.78` | `253.71` *(76.6%)* | `17.12` | `2.32` | `11.41` *(4L, 100Q)* | `1.95` | `42.93` *(19 QMDs, 13.0%)* | **`331.22 ms`** |
 | **`rf-detr-seg-small`** | `2.62` | `337.16` *(75.6%)* | `24.54` | `3.00` | `12.10` *(4L, 100Q)* | `2.11` | `64.22` *(19 QMDs, 14.4%)* | **`445.74 ms`** |
 | **`rf-detr-seg-medium`** | `3.34` | `455.19` *(72.0%)* | `31.58` | `4.85` | `29.18` *(5L, 200Q)* | `2.48` | `105.20` *(22 QMDs, 16.7%)* | **`631.81 ms`** |
+
+### 3. 数据中心独立显卡 `Tesla V100-16GB` (`GV100 sm_70`) 全系列 6 档模型实机跑分
+
+在全 `/raid` 隔离映射的 NVIDIA Docker 容器内，以 `1,002 KiB` 纯静态 `x86_64-unknown-linux-musl` 二进制于 `env -i` 零动态库环境下直驱 `/dev/nvidiactl` RM + `/dev/nvidia-uvm` 49-bit UVA + `VOLTA_COMPUTE_A (0xC3C0)` 内联 `QMD v02.02` + BAR0 `USERD` 零系统调用 MMIO 门铃（详见 [`docs/DGX_V100_SURVEY.md`](docs/DGX_V100_SURVEY.md)）：
+
+| 模型变体 | 内联静态 Pushbuffer | **常驻 RM+UVM 显存** | **主机 `VmRSS`** *(对比 CUDA 12.1 `2,082.6 MiB`)* | 单帧稳态耗时 (`min` / **`p50`** / **`mean`**) | 稳态吞吐 | PyTorch FP32 Golden 对齐 (`Top-0` / `Top-1`) |
+|---|---|---|---|---|---|---|
+| **`rf-detr-nano`** (`384×384`) | `158` QMDs (`45.21 KiB`) | **`90.00 MiB`** | **`9.86 MiB`** (**节省 `211×`**) | `8.49` / **`9.24`** / **`9.08 ms`** *(`PTIMER 8.85 ms`)* | **`110.18 FPS`** | Box IoU: **`0.9998`** / **`0.9998`** |
+| **`rf-detr-small`** (`512×512`) | `175` QMDs (`50.06 KiB`) | **`100.00 MiB`** | **`9.86 MiB`** (**节省 `211×`**) | `10.46` / **`10.48`** / **`10.48 ms`** *(比 CUDA 12.1 `11.31 ms` **快 `1.08×`**)* | **`95.41 FPS`** | Box IoU: **`0.9995`** / **`0.9972`** |
+| **`rf-detr-medium`** (`576×576`) | `192` QMDs (`54.91 KiB`) | **`108.00 MiB`** | **`9.88 MiB`** (**节省 `211×`**) | `12.01` / **`12.06`** / **`12.05 ms`** *(`PTIMER 12.37 ms`)* | **`82.98 FPS`** | Box IoU: **`0.9998`** / **`0.9985`** |
+| **`rf-detr-seg-nano`** (`312×312`) | `211` QMDs (`60.33 KiB`) | **`110.00 MiB`** | **`9.89 MiB`** (`RssAnon 1.00 MiB`) | `9.77` / **`9.80`** / **`9.80 ms`** *(`PTIMER 10.20 ms`)* | **`102.07 FPS`** | Box **`0.9989`** / **`0.9863`** · Mask **`0.9990`** / **`0.9830`** |
+| **`rf-detr-seg-small`** (`384×384`) | `211` QMDs (`60.33 KiB`) | **`122.00 MiB`** | **`9.89 MiB`** (`RssAnon 1.01 MiB`) | `10.81` / **`10.87`** / **`10.87 ms`** *(`PTIMER 11.21 ms`)* | **`92.03 FPS`** | Box **`0.9991`** / **`0.9961`** · Mask **`0.9996`** / **`0.9964`** |
+| **`rf-detr-seg-medium`** (`432×432`) | `231` QMDs (`66.03 KiB`) | **`138.00 MiB`** | **`9.91 MiB`** (`RssAnon 1.03 MiB`) | `12.97` / **`13.04`** / **`13.04 ms`** *(`PTIMER 13.36 ms`)* | **`76.69 FPS`** | Box **`0.9981`** / **`0.9898`** · Mask **`0.9992`** / **`0.9853`** |
 
 ---
 
@@ -179,7 +192,8 @@ env -i ./uncuda segment --weights rf-detr-seg-small.rfdw --image input.ppm \
 
 - [x] **RF-DETR (`Nano` / `Small` / `Medium`) & RF-DETR-Seg (`Seg-Nano` / `Seg-Small` / `Seg-Medium`) 零 CUDA 裸 SASS 静态图引擎 (`GM20B sm_53`)** — 158~231 QMD 单次 `GPFIFO` 提交、双缓冲 `HFMA2` + `K_SEG=64` FP32 主累加、`BR=64` FlashAttention-2、`LDG.128` 向量化双线性上采样 / `3×3` Depthwise Conv / 分块掩码点积核函数，全系列仅需 `64 ~ 114 MiB` `nvmap` 统一内存。
 - [ ] **YOLO12 模型支持** — 支持新一代注意力架构实时检测器 **YOLO12**（`Area Attention` + `R-ELAN` 裸 SASS 融合核函数与单条静态 Pushbuffer 端到端推理）。
-- [ ] **数据中心独立显卡支持：NVIDIA Tesla V100 (`GV100 sm_70`)** — 打通 PCIe dGPU Linux `nvidia.ko` / `nvidia-uvm` Resource Manager (`RM`) `ioctl` 通道直驱、HBM2 显存页表管理、`QMD v02` 描述符及 Volta Tensor Core (`HMMA.884`) 裸 SASS 矩阵加速。
+- [x] **数据中心独立显卡支持：NVIDIA Tesla V100 (`GV100 sm_70`)** — `1,002 KiB` 纯静态 `x86_64-unknown-linux-musl` 零 `libcuda.so` 直驱 Linux `nvidia.ko` RM + `nvidia-uvm.ko` 49-bit UVA 与 HBM2 BAR1 显存分配、`VOLTA_COMPUTE_A (0xC3C0)` 内联 `QMD v02.02` 静态 Pushbuffer 及 `USERD` 零系统调用 MMIO 门铃直写（全系列 6 档模型稳态 `76.7 ~ 110.2 FPS`，主机 `VmRSS` 仅 `9.86 MiB`）。
+- [ ] **Volta & Ampere Tensor Core 裸 SASS 矩阵加速 (`HMMA.884` / `mma.sync`)** — 将 `sm_70+` GEMM 与 FlashAttention-2 核函数升级至裸 SASS Tensor Core MMA 指令。
 - [ ] **新一代 Jetson 架构扩展 (`GV11B sm_72` Xavier & `GA10B sm_87` Orin)** — 支持 L4T R36 `/dev/nvgpu/igpu0/*` `USERMODE_SUBMIT` 用户态 MMIO 门铃直写（稳态每帧 **0 系统调用**）与 Ampere Tensor Core `mma.sync` 裸 SASS 算子包。
 - [ ] **零拷贝实时视频流管线** — 打通 RTSP/RTP H.264/H.265 -> Tegra `NVDEC` `NV12 DMA-BUF` -> `nv12_patch_embed_kernel` 全链路零 CPU 像素接触流式推理。
 

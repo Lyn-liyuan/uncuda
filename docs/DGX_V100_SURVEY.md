@@ -41,10 +41,13 @@
    - `qmd[19] = block.y | (block.z << 16)`
    - `qmd[20] = cb_valid_mask | (reg_alloc << 8) | (smem_cfg << 17)`
    - `qmd[23..25] = [rel_va_lo, 0x8000_0000 | rel_va_hi17, rel_payload]`
-   - `qmd[29] = barrier_count.max(1) << 27`, `qmd[30] = 0x0000_0640` (`CRS`), `qmd[31] = 0x7000_0000` (`sm_70` BCD)
+   - `qmd[29] = barrier_count.max(1) << 27`, `qmd[30] = 0x0000_0000` (`shader_local_memory_crs_size = 0`: all 18 bare-SASS kernels are zero-stack leaf kernels without `CALL`/`RET`, eliminating `libcuda.so`'s `250 MiB` 80-SM CRS HBM2 reservation while satisfying `SKEDCHECK05_LOCAL_MEMORY_TOTAL_SIZE`), `qmd[31] = 0x7000_0000` (`sm_70` BCD)
    - `qmd[32..33] = c[0x0]` (`49-bit` VA, `1 << 18` invalidate, `(size_aligned >> 4) << 19`), `qmd[36..37] = c[0x2]`
    - `qmd[48..49] = [program_gpu_va as u32, (program_gpu_va >> 32) as u32 & 0x1_ffff]`
-4. **Volta Independent Thread Scheduling (`ITS`) Intra-Warp Fence**:
+4. **Volta `0xC3C0` Channel Initialization & `UVM_REGISTER_CHANNEL` Requirements**:
+   - `UVM_REGISTER_CHANNEL (27)` requires a `128 MiB` (`0x0800_0000`) channel VA reservation on 80-SM GV100 for GR context-switch/preemption buffers, and `NVA06C_CTRL_CMD_GPFIFO_SCHEDULE (0xa06c0101)` uses the 2-byte `NVA06C_CTRL_GPFIFO_SCHEDULE_PARAMS { bEnable: 1, bSkipSubmit: 0 }` struct.
+   - `VOLTA_COMPUTE_A (0xC3C0)` sets `SetCircularBuffer` (`0x0200..0x0208`: `[cb_va_hi, cb_va_lo, active_tpcs * 0x10000]`, `0x0028_0000` bytes for `40` active TPCs = 80 SMs on V100), `SetShaderLocalMemoryA/B` (`0x0790..0x0794`), and `SetShaderLocalMemoryNonThrottledA/B/C` (`0x02E4..0x02EC`: `[0, 0x0001_0000, 40]`).
+5. **Volta Independent Thread Scheduling (`ITS`) Intra-Warp Fence**:
    - In `two_stage_topk_gather_kernel`, explicit `bar.warp.sync 0xffffffff;` (`ptx::bar_warp_sync()`) synchronizes lane 0's shared-memory winner write-back across all 32 warp lanes on `sm_70+` before iteration `k + 1`.
 
 ---
@@ -56,22 +59,22 @@ All 18 `#![no_std]` Rust + inline PTX kernels compile to stripped Volta `sm_70` 
 | Kernel ID | Function Name | Regs | Shared Mem | Barriers | `c[0x0]` Param Offset / Size | Stack / Spills |
 |---|---|---:|---:|---:|---:|---:|
 | `0` | `saxpy_fma_kernel` | `12` | `0 B` | `0` | `+0x160` (`32 B`) | `0 B` |
-| `1` | `nv12_patch_embed_kernel` | `32` | `0 B` | `0` | `+0x160` (`80 B`) | `0 B` |
-| `2` | `rgb_resize_norm_im2col_kernel` | `29` | `0 B` | `0` | `+0x160` (`40 B`) | `0 B` |
-| `3` | `dinov2_embed_win_assemble_kernel` | `26` | `0 B` | `0` | `+0x160` (`48 B`) | `0 B` |
-| `4` | `dinov2_stage_unwindow_ln_cat_kernel` | `24` | `0 B` | `0` | `+0x160` (`64 B`) | `0 B` |
+| `1` | `nv12_patch_embed_kernel` | `40` | `0 B` | `0` | `+0x160` (`80 B`) | `0 B` |
+| `2` | `rgb_resize_norm_im2col_kernel` | `32` | `0 B` | `0` | `+0x160` (`40 B`) | `0 B` |
+| `3` | `dinov2_embed_win_assemble_kernel` | `19` | `0 B` | `0` | `+0x160` (`48 B`) | `0 B` |
+| `4` | `dinov2_stage_unwindow_ln_cat_kernel` | `23` | `0 B` | `0` | `+0x160` (`64 B`) | `0 B` |
 | `5` | `dinov2_layernorm_kernel` | `23` | `0 B` | `0` | `+0x160` (`56 B`) | `0 B` |
 | `6` | `dinov2_gemm_f32_kernel` | `96` | `9,216 B` | `1` | `+0x160` (`64 B`) | `0 B` |
-| `7` | `conv3x3_nhwc_f32_kernel` | `96` | `9,216 B` | `1` | `+0x160` (`48 B`) | `0 B` |
-| `8` | `dinov2_flash_attn_kernel` | `101` | `18,432 B` | `1` | `+0x160` (`56 B`) | `0 B` |
+| `7` | `conv3x3_nhwc_f32_kernel` | `95` | `9,216 B` | `1` | `+0x160` (`48 B`) | `0 B` |
+| `8` | `dinov2_flash_attn_kernel` | `103` | `18,432 B` | `1` | `+0x160` (`56 B`) | `0 B` |
 | `9` | `elementwise_add_kernel` | `12` | `0 B` | `0` | `+0x160` (`32 B`) | `0 B` |
-| `10` | `two_stage_topk_gather_kernel` | `21` | `13,824 B` | `1` | `+0x160` (`56 B`) | `0 B` |
-| `11` | `two_stage_refpoint_sine_kernel` | `32` | `0 B` | `0` | `+0x160` (`48 B`) | `0 B` |
+| `10` | `two_stage_topk_gather_kernel` | `22` | `13,824 B` | `1` | `+0x160` (`56 B`) | `0 B` |
+| `11` | `two_stage_refpoint_sine_kernel` | `26` | `0 B` | `0` | `+0x160` (`48 B`) | `0 B` |
 | `12` | `ms_deform_attn_sampling_kernel` | `30` | `0 B` | `0` | `+0x160` (`72 B`) | `0 B` |
-| `13` | `ms_deform_ca_fused_kernel` | `32` | `0 B` | `0` | `+0x160` (`64 B`) | `0 B` |
-| `14` | `topk_decode_postproc_kernel` | `32` | `9,216 B` | `1` | `+0x160` (`56 B`) | `0 B` |
-| `15` | `bilinear_upsample_nhwc_kernel` | `27` | `0 B` | `0` | `+0x160` (`48 B`) | `0 B` |
-| `16` | `depthwise_conv3x3_nhwc_kernel` | `37` | `0 B` | `0` | `+0x160` (`48 B`) | `0 B` |
+| `13` | `ms_deform_ca_fused_kernel` | `31` | `0 B` | `0` | `+0x160` (`64 B`) | `0 B` |
+| `14` | `topk_decode_postproc_kernel` | `40` | `9,216 B` | `1` | `+0x160` (`56 B`) | `0 B` |
+| `15` | `bilinear_upsample_nhwc_kernel` | `29` | `0 B` | `0` | `+0x160` (`48 B`) | `0 B` |
+| `16` | `depthwise_conv3x3_nhwc_kernel` | `34` | `0 B` | `0` | `+0x160` (`48 B`) | `0 B` |
 | `17` | `seg_mask_logits_kernel` | `56` | `9,216 B` | `1` | `+0x160` (`48 B`) | `0 B` |
 
 ---
@@ -97,3 +100,46 @@ UNCUDA_CONTAINER_NAME=uncuda-dgx-v100 \
 UNCUDA_GPU_INDEX=0 \
   ./scripts/deploy_and_verify_dgx.sh user@dgx-host
 ```
+
+---
+
+## 5. Live Tesla V100-DGXS-16GB (`GV100 sm_70`) Silicon Benchmarks
+
+All measurements below were captured sequentially on an idle **Tesla V100-DGXS-16GB (`GV100`, `sm_70`, 80 SMs, `15.77 GiB` HBM2, Driver `530.41.03`)** inside the `/raid`-backed NVIDIA Docker container (`x86_64-unknown-linux-musl` `1,002 KiB` static ELF running under `env -i` with **0 dynamic libraries**):
+
+### 5.1 Hardware Micro-Probes (`probe`, `single`, `saxpy`)
+- **`probe`**: `gv100 (arch=0x140, rev=0xa1)`, `sm_70 (spa=0x700)`, `compute_class=0xc3c0`, `gpfifo_class=0xc36f`, `6 GPC x 7 TPC (40 active TPCs / 80 SMs)`, `HBM2=15.77 GiB`, `Channel Init OK (HW report semaphore=1, mode=UsermodeDoorbell)`.
+- **`single`** (`saxpy_fma_kernel`, 4,096 FP32 elements, 1 inline QMD v02.02 + 0-syscall `USERD` MMIO Doorbell): **`38.4 us`**, `Max Abs Error = 0.00000000e0`.
+- **`saxpy`** (2 hardware-chained inline QMDs in 1 static Pushbuffer, `155` words): **`42.3 us`** steady-state, `Max Abs Error = 0.00000000e0`.
+
+### 5.2 `Uncuda` vs. Official NVIDIA `CUDA 12.1 + cuBLAS 12 + cuDNN 9.1.0` on Tesla V100
+
+| Model & Inference Stack | Binary & Runtime Dependencies | Steady-State Latency (`20` runs)<br>`min` / **`p50`** / **`mean`** / `max` | Throughput | **Host Process `VmRSS`**<br>*(`RssAnon` / `RssFile`)* | **Total Live GPU Memory** | Cold-Start Setup | `Top-0` / `Top-1`<br>PyTorch `IoU` |
+|---|---|---|---|---|---|---|---|
+| **`rf-detr-nano` — `Uncuda` (`sm_70`)**<br>*158 inline QMDs, 0-syscall `USERD` Doorbell* | **`1,002 KiB`** static musl ELF<br>(**`0`** `.so` libraries) | `8.49` / **`9.24`** / **`9.08`** / `9.30 ms`<br>*(`PTIMER = 8.85 ms`; `DINOv2 = 4.19 ms`)* | **`110.18 FPS`** | **`9.86 MiB`** (**`1.0×`**)<br>*(`0.98` / `8.88 MiB`)* | **`90.00 MiB`**<br>*(total RM+UVM)* | **`103.5 ms`** | **`0.999772`**<br>**`0.999777`** |
+| **`rf-detr-nano` — Official `CUDA 12.1`**<br>*(`cuBLAS 12` + `cuDNN 9.1.0`, Fused QKV)* | `297 KiB` ELF + **`>1.5 GiB`**<br>`libcudart` / `libcublasLt` / `libcudnn` | `8.43` / **`8.47`** / **`8.57`** / `9.20 ms`<br>*(`DINOv2 = 5.27 ms`, `1.26×` slower)* | `116.68 FPS` | **`2,082.62 MiB`** (**`211.2×`**)<br>*(`1,583.92` / `486.70 MiB`)* | `167.62 MiB` explicit<br>+ `~300 MiB` ctx | `2,213.9 ms`<br>*(`21.4×` slower)* | `0.999993`<br>`0.999998` |
+| **`rf-detr-nano` — Official `CUDA 12.1`**<br>*(`cuBLAS 12` + `cuDNN 9.1.0`, Standard 3×QKV)* | `297 KiB` ELF + **`>1.5 GiB`**<br>`libcudart` / `libcublasLt` / `libcudnn` | `8.78` / **`8.82`** / **`8.94`** / `9.59 ms` | `111.92 FPS` | **`2,080.61 MiB`** (**`211.0×`**)<br>*(`1,586.20` / `482.41 MiB`)* | `147.32 MiB` explicit<br>+ `~300 MiB` ctx | `4,187.6 ms`<br>*(`40.5×` slower)* | `0.999993`<br>`0.999998` |
+| **`rf-detr-small` — `Uncuda` (`sm_70`)**<br>*175 inline QMDs, 0-syscall `USERD` Doorbell* | **`1,002 KiB`** static musl ELF<br>(**`0`** `.so` libraries) | **`10.46`** / **`10.48`** / **`10.48`** / **`10.52 ms`** | **`95.41 FPS`**<br>*(Fastest: **`1.08×`**)* | **`9.86 MiB`** (**`1.0×`**)<br>*(`0.98` / `8.88 MiB`)* | **`100.00 MiB`**<br>*(total RM+UVM)* | **`194.2 ms`** | **`0.999480`**<br>**`0.997210`** |
+| **`rf-detr-small` — Official `CUDA 12.1`**<br>*(`cuBLAS 12` + `cuDNN 9.1.0`, Fused QKV)* | `297 KiB` ELF + **`>1.5 GiB`**<br>`libcudart` / `libcublasLt` / `libcudnn` | `10.84` / `11.23` / `11.31` / `12.07 ms` | `88.42 FPS` | **`2,082.47 MiB`** (**`211.2×`**) | `212.19 MiB` explicit<br>+ `~300 MiB` ctx | `2,281.6 ms` | `1.000000`<br>`0.999998` |
+
+### 5.3 Full 6-Model `RF-DETR` & `RF-DETR-Seg` Zoo on Tesla V100 (`GV100 sm_70`)
+
+| Model Variant | Resolution & Architecture | Inline Static Pushbuffer | Packed Weights + Arena | **Total Live RM+UVM Mem** | Host `VmRSS` (`RssAnon`) | Steady-State Latency (`min` / **`p50`** / **`mean`**) | PyTorch FP32 Golden Parity (`Top-0` / `Top-1`) |
+|---|---|---|---|---|---|---|---|
+| **`rf-detr-nano`** | `384×384` (`patch=16, win=2`)<br>`12L` Enc · `2L` Dec · `300` Q | `158` QMDs (`45.21 KiB`) | `52.07` + `10.17 MiB` | **`90.00 MiB`** | **`9.86 MiB`** (`0.98 MiB`) | `8.49` / **`9.24`** / **`9.08 ms`** (**`110.18 FPS`**) | Box IoU: **`0.9998`** / **`0.9998`** |
+| **`rf-detr-small`** | `512×512` (`patch=16, win=2`)<br>`12L` Enc · `3L` Dec · `300` Q | `175` QMDs (`50.06 KiB`) | `55.56` + `18.05 MiB` | **`100.00 MiB`** | **`9.86 MiB`** (`0.98 MiB`) | `10.46` / **`10.48`** / **`10.48 ms`** (**`95.41 FPS`**) | Box IoU: **`0.9995`** / **`0.9972`** |
+| **`rf-detr-medium`** | `576×576` (`patch=16, win=2`)<br>`12L` Enc · `4L` Dec · `300` Q | `192` QMDs (`54.91 KiB`) | `58.79` + `22.83 MiB` | **`108.00 MiB`** | **`9.88 MiB`** (`1.00 MiB`) | `12.01` / **`12.06`** / **`12.05 ms`** (**`82.98 FPS`**) | Box IoU: **`0.9998`** / **`0.9985`** |
+| **`rf-detr-seg-nano`** | `312×312` (`patch=12, win=1`)<br>`4L` Dec · `4B` Seg (`78×78` mask) | `211` QMDs (`60.33 KiB`) | `59.25` + `25.25 MiB` | **`110.00 MiB`** | **`9.89 MiB`** (`1.00 MiB`) | `9.77` / **`9.80`** / **`9.80 ms`** (**`102.07 FPS`**) | Box IoU: **`0.9989`** / **`0.9863`**<br>Mask IoU: **`0.9990`** / **`0.9830`** (`99.99%` px) |
+| **`rf-detr-seg-small`** | `384×384` (`patch=12, win=2`)<br>`4L` Dec · `4B` Seg (`96×96` mask) | `211` QMDs (`60.33 KiB`) | `59.75` + `37.66 MiB` | **`122.00 MiB`** | **`9.89 MiB`** (`1.01 MiB`) | `10.81` / **`10.87`** / **`10.87 ms`** (**`92.03 FPS`**) | Box IoU: **`0.9991`** / **`0.9961`**<br>Mask IoU: **`0.9996`** / **`0.9964`** (`99.996%` px) |
+| **`rf-detr-seg-medium`** | `432×432` (`patch=12, win=2`)<br>`5L` Dec · `5B` Seg (`108×108` mask) | `231` QMDs (`66.03 KiB`) | `63.22` + `48.50 MiB` | **`138.00 MiB`** | **`9.91 MiB`** (`1.03 MiB`) | `12.97` / **`13.04`** / **`13.04 ms`** (**`76.69 FPS`**) | Box IoU: **`0.9981`** / **`0.9898`**<br>Mask IoU: **`0.9992`** / **`0.9853`** (`99.99%` px) |
+
+### 5.4 Hardware `PTIMER` 7-Stage Silicon Breakdown on Tesla V100 (`ms`)
+
+| Model Variant | `1.Stem` | `2.DINOv2_Backbone` | `3.Projector_C2f` | `4.TwoStage_Init` | `5.Deform_Decoder` | `6.Head_TopK` | `7.Seg_Mask_Head` | **`PTIMER` Total** |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| **`rf-detr-nano`** | `0.169` | `4.189` *(47.3%)* | `1.373` | `0.931` | `0.990` *(2L)* | `1.201` | — | **`8.85 ms`** |
+| **`rf-detr-small`** | `0.173` | `5.553` *(51.6%)* | `1.274` | `1.221` | `1.417` *(3L)* | `1.123` | — | **`10.76 ms`** |
+| **`rf-detr-medium`** | `0.180` | `6.330` *(51.2%)* | `1.356` | `1.462` | `1.885` *(4L)* | `1.156` | — | **`12.37 ms`** |
+| **`rf-detr-seg-nano`** | `0.144` | `4.929` *(48.3%)* | `1.328` | `0.521` | `1.739` *(4L, 100Q)* | `0.811` | `0.732` *(19 QMDs, 7.2%)* | **`10.20 ms`** |
+| **`rf-detr-seg-small`** | `0.154` | `5.583` *(49.8%)* | `1.297` | `0.620` | `1.737` *(4L, 100Q)* | `0.883` | `0.939` *(19 QMDs, 8.4%)* | **`11.21 ms`** |
+| **`rf-detr-seg-medium`** | `0.157` | `6.325` *(47.4%)* | `1.330` | `1.081` | `2.263` *(5L, 200Q)* | `0.868` | `1.332` *(22 QMDs, 10.0%)* | **`13.36 ms`** |

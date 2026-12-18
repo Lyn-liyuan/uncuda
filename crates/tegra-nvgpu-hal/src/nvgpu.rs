@@ -899,8 +899,8 @@ impl TegraGpuContext {
             const2_buf.buf.write_bytes(0, &const2_bytes);
         }
 
-        // 4 MiB HBM2 local-memory scratch & dummy texture header/sampler pool (covers 80+ SMs x 32 KiB)
-        let dummy_tex_buf = Self::alloc_dgpu_mapped(&drv, &uva_pool, 4 * 1024 * 1024, true)?;
+        // 10 MiB HBM2 scratch: [0..4 MiB) circular buffer, [4..6 MiB) dummy tex pool, [6..10 MiB) local-mem backing
+        let dummy_tex_buf = Self::alloc_dgpu_mapped(&drv, &uva_pool, 10 * 1024 * 1024, true)?;
         // Coherent PCIe Sysmem report semaphore page for 0-syscall CPU doorbell completion polling
         let ctrl_sem_buf = Self::alloc_dgpu_mapped(&drv, &uva_pool, 4096, false)?;
 
@@ -938,9 +938,9 @@ impl TegraGpuContext {
             VOLTA_SHARED_MEM_WINDOW_BASE,
             VOLTA_LOCAL_MEM_WINDOW_BASE,
             ctx._dummy_tex_buf.gpu_va,
-            0x8000,
+            0x1_0000,
             total_tpc,
-            ctx._dummy_tex_buf.gpu_va,
+            ctx._dummy_tex_buf.gpu_va + 0x0040_0000,
             ctx.ctrl_sem_buf.gpu_va,
             init_seq,
         );

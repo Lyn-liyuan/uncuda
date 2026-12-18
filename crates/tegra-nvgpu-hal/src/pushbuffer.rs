@@ -185,14 +185,9 @@ impl PushbufferBuilder {
         } else {
             CLASS_VOLTA_COMPUTE_A
         };
-        // Bind VOLTA_COMPUTE_A (0xC3C0) onto Subchannel 1 (method 0x0000)
+        // Bind VOLTA_COMPUTE_A (0xC3C0) onto Subchannel 1 (method 0x0000) + NoOperation (0x0100)
         self.push_inc1(1, 0x0000, cls);
-        // NoOperation (0x0100) + WaitForIdle (0x0110)
         self.push_inc1(1, 0x0100, 0x0000_0000);
-        self.push_inc1(1, 0x0110, 0x0000_0000);
-
-        // SetShaderExceptions (0x1528) -> 0
-        self.push_inc1(1, 0x1528, 0x0000_0000);
 
         // 64-bit SetShaderSharedMemoryWindowA/B (0x02A0..0x02A4) & SetShaderLocalMemoryWindowA/B (0x07B0..0x07B4)
         self.push_inc_slice(
@@ -222,19 +217,28 @@ impl PushbufferBuilder {
         self.push_inc1(1, 0x023c, 0x0000_0001);
         self.push_inc1(1, 0x0250, 0x0000_0001);
 
-        // SetShaderLocalMemoryA/B (0x0790..0x0794) + NonThrottled (0x0200..0x0208) + ThrottledC (0x02EC)
-        let aligned_per_sm = (scratch_bytes_per_sm.max(0x8000)) & !0x7fff;
-        let tpc_cnt = num_tpc.max(1);
+        // SetCircularBuffer A/B/Size (0x0200..0x0208: 64 KiB per active TPC) + LocalMemory (0x0790, 0x02E4..0x02EC)
+        let active_tpcs = num_tpc.clamp(1, 40);
+        let per_tpc_lmem = (scratch_bytes_per_sm.max(0x1_0000)) & !0xffff;
+        let lmem_backing_va = local_mem_scratch_va + 0x0060_0000;
+        self.push_inc_slice(
+            1,
+            0x0200,
+            &[
+                (local_mem_scratch_va >> 32) as u32,
+                local_mem_scratch_va as u32,
+                active_tpcs * 0x0001_0000,
+            ],
+        );
         self.push_inc_slice(
             1,
             0x0790,
             &[
-                (local_mem_scratch_va >> 32) as u32,
-                local_mem_scratch_va as u32,
+                (lmem_backing_va >> 32) as u32,
+                lmem_backing_va as u32,
             ],
         );
-        self.push_inc_slice(1, 0x0200, &[0x0000_0000, aligned_per_sm, tpc_cnt * 2]);
-        self.push_inc1(1, 0x02ec, tpc_cnt);
+        self.push_inc_slice(1, 0x02e4, &[0x0000_0000, per_tpc_lmem, active_tpcs]);
 
         // Dummy texture header (0x1574..0x157C) & sampler (0x155C..0x1564) pools
         self.push_inc_slice(

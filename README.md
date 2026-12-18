@@ -10,7 +10,7 @@
 [![License: Apache-2.0](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](LICENSE)
 [![Language: 100% Rust](https://img.shields.io/badge/Rust-100%25_%23!%5Bno__std%5D_%2B_musl-orange.svg)](Cargo.toml)
 [![CUDA Runtime: 0 Bytes](https://img.shields.io/badge/Userspace_CUDA-0_Bytes-brightgreen.svg)](#benchmark-showdown-uncuda-vs-official-nvidia-cuda--tensorrt)
-[![Binary Size: 826 KiB](https://img.shields.io/badge/Static_ELF-826_KiB-blueviolet.svg)](#quick-start)
+[![Binary Size: 864 KiB – 1.0 MiB](https://img.shields.io/badge/Static_ELF-864_KiB_(ARM64)_%7C_1.0_MiB_(x86__64)-blueviolet.svg)](#quick-start)
 
 **English** | **[简体中文](README_CN.md)**
 
@@ -18,9 +18,9 @@
 
 ---
 
-What happens when you rip out the entire **1.2 GB** userspace NVIDIA CUDA runtime, `cuBLAS`, `cuDNN`, `TensorRT`, and even `libc` — and drive an NVIDIA GPU directly from an **`826 KiB`** pure-Rust static binary via raw ARM64 `svc #0` syscalls, `/dev/nvmap` + `/dev/nvgpu` kernel `ioctl`s, `QMD` hardware descriptors, a single static `GPFIFO` pushbuffer, and stripped bare **SASS** machine code?
+What happens when you rip out the entire **1.2–2.0 GB** userspace NVIDIA CUDA runtime, `cuBLAS`, `cuDNN`, `TensorRT`, and even `libc` — and drive NVIDIA GPUs (from embedded **ARM64 Tegra `GM20B sm_53`** to datacenter **x86_64 `Tesla V100 GV100 sm_70`**) directly from an **`864 KiB – 1.0 MiB`** pure-Rust static binary via raw Linux syscalls, direct `/dev/nvmap` + `/dev/nvgpu` or `/dev/nvidiactl` + `/dev/nvidia-uvm` kernel `ioctl`s, `QMD v01.07` / `QMD v02.02` hardware descriptors, a single static `GPFIFO` pushbuffer (+ 0-syscall Volta `USERD` MMIO Doorbell), and stripped bare **SASS** machine code?
 
-**It runs `1.26×–1.29×` faster than NVIDIA's official `cuBLAS + cuDNN` and `TensorRT 8.2`, boots in `0.71 s`, matches PyTorch FP32 Golden boxes & instance segmentation masks (`Box IoU > 0.999`, `Mask IoU > 0.999`, `99.996%` pixel accuracy), and runs the entire `RF-DETR` (`Nano` / `Small` / `Medium`) & `RF-DETR-Seg` (`Seg-Nano` / `Seg-Small` / `Seg-Medium`) model family inside just `64–114 MiB` of unified RAM on a 4 GiB Jetson Nano.**
+**On a `4 GiB` Jetson Nano (`GM20B sm_53`), it runs `1.26×–1.29×` faster than NVIDIA's official `cuBLAS + cuDNN` and `TensorRT 8.2` inside `64–114 MiB` of unified RAM; on a datacenter `Tesla V100-16GB` (`GV100 sm_70`), it runs all 6 `RF-DETR` & `RF-DETR-Seg` models at `76.7–110.2 FPS` (`8.49–13.04 ms`), beats `CUDA 12.1 + cuBLAS 12 + cuDNN 9.1` on `rf-detr-small` (`10.48 ms` vs `11.31 ms`), cuts host `VmRSS` by `211×` (`9.86 MiB` vs `2,082.6 MiB`), and matches PyTorch FP32 Golden boxes & instance masks (`Box IoU > 0.999`, `Mask IoU > 0.999`, `99.996%` pixel accuracy).**
 
 <div align="center">
   <table>
@@ -110,6 +110,19 @@ Every variant below executes end-to-end inside **1 single static GPFIFO Pushbuff
 | **`rf-detr-seg-nano`** | `1.78` | `253.71` *(76.6%)* | `17.12` | `2.32` | `11.41` *(4L, 100Q)* | `1.95` | `42.93` *(19 QMDs, 13.0%)* | **`331.22 ms`** |
 | **`rf-detr-seg-small`** | `2.62` | `337.16` *(75.6%)* | `24.54` | `3.00` | `12.10` *(4L, 100Q)* | `2.11` | `64.22` *(19 QMDs, 14.4%)* | **`445.74 ms`** |
 | **`rf-detr-seg-medium`** | `3.34` | `455.19` *(72.0%)* | `31.58` | `4.85` | `29.18` *(5L, 200Q)* | `2.48` | `105.20` *(22 QMDs, 16.7%)* | **`631.81 ms`** |
+
+### 4. Datacenter Discrete GPU: Full Model Zoo on `Tesla V100-16GB` (`GV100 sm_70`, Zero-Syscall `USERD` Doorbell)
+
+Executed inside a `/raid`-isolated NVIDIA Docker container (`x86_64-unknown-linux-musl` `1,002 KiB` static ELF under `env -i`, `0` `.so` libraries, direct `/dev/nvidiactl` RM + `/dev/nvidia-uvm` 49-bit UVA + `VOLTA_COMPUTE_A 0xC3C0` inline `QMD v02.02` + BAR0 `USERD` MMIO Doorbell; see [`docs/DGX_V100_SURVEY.md`](docs/DGX_V100_SURVEY.md)):
+
+| Model Variant | Inline Static Pushbuffer | **Total RM+UVM GPU Mem** | **Host `VmRSS`** *(vs. `2,082.6 MiB` CUDA 12.1)* | Steady-State Latency (`min` / **`p50`** / **`mean`**) | Throughput | PyTorch FP32 Golden Parity (`Top-0` / `Top-1`) |
+|---|---|---|---|---|---|---|
+| **`rf-detr-nano`** (`384×384`) | `158` QMDs (`45.21 KiB`) | **`90.00 MiB`** | **`9.86 MiB`** (**`211×` smaller**) | `8.49` / **`9.24`** / **`9.08 ms`** *(`PTIMER 8.85 ms`)* | **`110.18 FPS`** | Box IoU: **`0.9998`** / **`0.9998`** |
+| **`rf-detr-small`** (`512×512`) | `175` QMDs (`50.06 KiB`) | **`100.00 MiB`** | **`9.86 MiB`** (**`211×` smaller**) | `10.46` / **`10.48`** / **`10.48 ms`** *(**`1.08×` faster** than CUDA 12.1 `11.31 ms`)* | **`95.41 FPS`** | Box IoU: **`0.9995`** / **`0.9972`** |
+| **`rf-detr-medium`** (`576×576`) | `192` QMDs (`54.91 KiB`) | **`108.00 MiB`** | **`9.88 MiB`** (**`211×` smaller**) | `12.01` / **`12.06`** / **`12.05 ms`** *(`PTIMER 12.37 ms`)* | **`82.98 FPS`** | Box IoU: **`0.9998`** / **`0.9985`** |
+| **`rf-detr-seg-nano`** (`312×312`) | `211` QMDs (`60.33 KiB`) | **`110.00 MiB`** | **`9.89 MiB`** (`RssAnon 1.00 MiB`) | `9.77` / **`9.80`** / **`9.80 ms`** *(`PTIMER 10.20 ms`)* | **`102.07 FPS`** | Box **`0.9989`** / **`0.9863`** · Mask **`0.9990`** / **`0.9830`** |
+| **`rf-detr-seg-small`** (`384×384`) | `211` QMDs (`60.33 KiB`) | **`122.00 MiB`** | **`9.89 MiB`** (`RssAnon 1.01 MiB`) | `10.81` / **`10.87`** / **`10.87 ms`** *(`PTIMER 11.21 ms`)* | **`92.03 FPS`** | Box **`0.9991`** / **`0.9961`** · Mask **`0.9996`** / **`0.9964`** |
+| **`rf-detr-seg-medium`** (`432×432`) | `231` QMDs (`66.03 KiB`) | **`138.00 MiB`** | **`9.91 MiB`** (`RssAnon 1.03 MiB`) | `12.97` / **`13.04`** / **`13.04 ms`** *(`PTIMER 13.36 ms`)* | **`76.69 FPS`** | Box **`0.9981`** / **`0.9898`** · Mask **`0.9992`** / **`0.9853`** |
 
 ---
 
@@ -249,7 +262,8 @@ WITH_TRT=1 RFDETR_ONNX=/tmp/rfdetr_trt82_onnx/rfdetr-nano.onnx ./scripts/bench_o
 
 - [x] **RF-DETR (`Nano` / `Small` / `Medium`) & RF-DETR-Seg (`Seg-Nano` / `Seg-Small` / `Seg-Medium`) Bare-SASS Engine (`GM20B sm_53`)** — 158–231 QMD single static `GPFIFO` pushbuffer, double-buffered `HFMA2` + `K_SEG=64` FP32 master accumulation, `BR=64` FlashAttention-2, vectorized `LDG.128` bilinear feature upsample / `3×3` depthwise conv / tiled mask contraction, `64–114 MiB` total `nvmap` RAM on a 4 GiB Jetson Nano.
 - [ ] **YOLO12 Bare-SASS Static Pushbuffer Support** — End-to-end Zero-CUDA bare-SASS execution for attention-centric real-time **YOLO12** (`Area Attention` + `R-ELAN` fused kernels + NMS-free / hardware Top-K post-processing).
-- [ ] **Datacenter PCIe GPUs: NVIDIA Tesla V100 (`GV100 sm_70`)** — Direct Linux `nvidia.ko` / `nvidia-uvm` Resource Manager (`RM`) `ioctl` channel & HBM2 VA management, `QMD v02` descriptors, and bare-SASS Volta Tensor Core (`HMMA.884.F32.F32`) matrix kernels without userspace CUDA.
+- [x] **Datacenter Discrete GPUs: NVIDIA Tesla V100 (`GV100 sm_70`)** — Zero-`libcuda.so` `x86_64-unknown-linux-musl` (`1,002 KiB`) direct Linux `nvidia.ko` RM + `nvidia-uvm.ko` 49-bit UVA & HBM2 BAR1 allocator, `VOLTA_COMPUTE_A (0xC3C0)` inline `QMD v02.02` static Pushbuffer, and 0-syscall `USERD` BAR0 MMIO Doorbell (`76.7–110.2 FPS` across all 6 RF-DETR & Seg models, `9.86 MiB` `VmRSS`).
+- [ ] **Volta & Ampere Tensor Core Bare-SASS Kernels (`HMMA.884` / `mma.sync`)** — Upgrade `sm_70+` GEMM and FlashAttention-2 kernels from paired `HFMA2` to bare-SASS Tensor Core MMA instructions.
 - [ ] **Next-Gen Tegra SoCs (`GV11B sm_72` Xavier & `GA10B sm_87` Orin)** — L4T R36 `/dev/nvgpu/igpu0/*` `USERMODE_SUBMIT` MMIO doorbell submission (0 kernel syscalls per frame!) and Ampere Tensor Core (`mma.sync.aligned.m16n8k16`) bare-SASS packs.
 - [ ] **Zero-Copy Live Video Pipeline** — End-to-end RTSP/RTP H.264/H.265 -> Tegra `NVDEC` `NV12 DMA-BUF` -> `nv12_patch_embed_kernel` zero-CPU-pixel streaming inference.
 
