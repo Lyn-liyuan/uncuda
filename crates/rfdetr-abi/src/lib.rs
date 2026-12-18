@@ -27,9 +27,11 @@ pub mod smmu_map {
     pub const DATA_REGION_BASE_VA: u64 = 0x0f_0000_0000;
     pub const DATA_REGION_SIZE: u64 = 0x00_6000_0000; // 1.5 GiB
 
-    /// Offset within NVIDIA Constant Bank `c[0x0]` where `ptx-kernel` parameters begin
-    /// on Maxwell/Pascal/Volta (`sm_53`..`sm_72`). Note: Ampere (`sm_80`/`sm_87`) uses `0x160`.
+    /// Offset within NVIDIA Constant Bank `c[0x0]` where `ptx-kernel` parameters begin:
+    /// - Maxwell/Pascal (`sm_53`..`sm_62`): `+0x140`
+    /// - Volta/Turing/Ampere+ (`sm_70`..`sm_87`): `+0x160`
     pub const CBANK0_PARAM_OFFSET_SM53: usize = 0x140;
+    pub const CBANK0_PARAM_OFFSET_SM70: usize = 0x160;
     pub const CBANK0_PARAM_OFFSET_SM87: usize = 0x160;
     pub const CBANK0_TOTAL_BYTES: usize = 0x200; // 512B per kernel launch slot
 }

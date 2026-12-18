@@ -136,8 +136,9 @@ flowchart LR
    - 流式单 Slab QKV 融合与 ARMv8 NEON `vcvt_f16_f32` 打包将常驻权重压至 `52.07 MiB`（零瞬时显存峰值），跨阶段拓扑生命周期复用将激活 Arena 由 `28.32 MiB` 压至 **`10.17 MiB`**。
 
 详细技术文档：
-- [系统架构与 SMMU 地址布局规范 (`docs/ARCHITECTURE.md`)](docs/ARCHITECTURE.md)
+- [系统架构与 SMMU/UVA 地址布局规范 (`docs/ARCHITECTURE.md`)](docs/ARCHITECTURE.md)
 - [Tegra 内核 UAPI 与 QMD v01.07 真机硬件调研 (`docs/HARDWARE_SURVEY.md`)](docs/HARDWARE_SURVEY.md)
+- [数据中心独立显卡 (`Tesla V100 sm_70`) RM+UVM 内核直驱与 `/raid` 容器化指南 (`docs/DGX_V100_SURVEY.md`)](docs/DGX_V100_SURVEY.md)
 - [Uncuda vs. 官方 CUDA / cuBLAS / cuDNN / TensorRT 8.2 实机评测报告 (`docs/CUDA_BENCHMARK.md`)](docs/CUDA_BENCHMARK.md)
 
 ---
@@ -145,10 +146,11 @@ flowchart LR
 ## 快速上手
 
 ```bash
-# 1. 开箱即用离线单测与交叉编译（仓库已内置校验过的 sm_53 裸 SASS 缓存，开发机无需安装 CUDA！）
+# 1. 开箱即用离线单测与交叉编译（仓库已内置校验过的 sm_53 与 Volta sm_70 裸 SASS 缓存，开发机无需安装 CUDA！）
 cargo test --workspace
-rustup target add aarch64-unknown-linux-musl
-cargo build --release --target aarch64-unknown-linux-musl -p uncuda
+rustup target add aarch64-unknown-linux-musl x86_64-unknown-linux-musl
+UNCUDA_SM_ARCH=sm_53 cargo build --release --target aarch64-unknown-linux-musl -p uncuda
+UNCUDA_SM_ARCH=sm_70 cargo build --release --target x86_64-unknown-linux-musl -p uncuda
 
 # 2. 导出官方 RF-DETR 检测 (nano / small / medium) 或实例分割 (seg-nano / seg-small / seg-medium) 扁平权重与 Golden 校验包
 python3 tools/export_rfdw.py --variant small --out weights/rf-detr-small.rfdw \
@@ -156,8 +158,12 @@ python3 tools/export_rfdw.py --variant small --out weights/rf-detr-small.rfdw \
 python3 tools/export_rfdw.py --variant seg-small --out weights/rf-detr-seg-small.rfdw \
   --verify-image path/to/image.jpg --verify-out outputs/seg-small
 
-# 3. 一键推送至目标设备并在 env -i 零环境变量/零动态库下完成硬件验证
+# 3a. 一键推送至 Jetson 目标设备并在 env -i 零环境变量/零动态库下完成硬件验证
 ./scripts/deploy_and_verify.sh user@jetson-host
+
+# 3b. 或在 x86_64 数据中心服务器 (Tesla V100) 上一键初始化全 /raid 映射 NVIDIA Docker 容器并执行真机验证
+UNCUDA_RAID_DIR=/raid/uncuda ./scripts/dgx_docker_setup.sh user@dgx-host
+UNCUDA_RAID_DIR=/raid/uncuda UNCUDA_GPU_INDEX=0 ./scripts/deploy_and_verify_dgx.sh user@dgx-host
 
 # 4. 或在实机上直接执行零 CUDA 实例分割推理 + 掩码渲染 + 硬件 PTIMER 剖析
 env -i ./uncuda segment --weights rf-detr-seg-small.rfdw --image input.ppm \

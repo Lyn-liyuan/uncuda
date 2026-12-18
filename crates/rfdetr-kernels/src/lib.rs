@@ -105,6 +105,11 @@ pub mod ptx {
     }
 
     #[inline(always)]
+    pub unsafe fn bar_warp_sync() {
+        unsafe { asm!("bar.warp.sync 0xffffffff;", options(nostack)) };
+    }
+
+    #[inline(always)]
     pub unsafe fn smem_a_store_f32(byte_off: u32, val: f32) {
         let bits = val.to_bits();
         unsafe {
@@ -3059,8 +3064,9 @@ pub unsafe extern "ptx-kernel" fn two_stage_topk_gather_kernel(params: TwoStageT
                     ptx::smem_q_store_f32(best_idx * 4, -1.0e38f32);
                 }
             }
-            // Implicit warp convergence + shfl.sync barrier on next iteration
-            let _ = unsafe { ptx::warp_shfl_xor_u32(best_idx, 1) };
+            // Explicit full-warp memory + execution barrier (required under Volta+ sm_70 ITS
+            // so lane 0's shared-memory update is visible before lanes 1..31 enter iteration k+1).
+            unsafe { ptx::bar_warp_sync() };
             k += 1;
         }
     }

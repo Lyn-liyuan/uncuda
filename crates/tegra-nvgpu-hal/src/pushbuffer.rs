@@ -4,7 +4,7 @@
 //! into **one static Pushbuffer** so that steady-state per-frame execution requires
 //! only **1 hardware kickoff / doorbell** and **0 CPU round-trips** between layers.
 
-use crate::qmd::CLASS_MAXWELL_COMPUTE_B;
+use crate::qmd::{CLASS_MAXWELL_COMPUTE_B, CLASS_VOLTA_COMPUTE_A};
 
 /// NVIDIA FIFO Increasing Method Header: `(1 << 29) | (count << 16) | (subch << 13) | (method_byte >> 2)`
 #[inline]
@@ -164,6 +164,102 @@ impl PushbufferBuilder {
         self.emit_report_semaphore_release(init_sem_va, init_sem_payload);
     }
 
+    /// Emit 1-time `VOLTA_COMPUTE_A (0xC3C0)` channel initialization sequence
+    /// verified directly against live Tesla V100-DGXS-16GB (`GV100 sm_70`) silicon.
+    #[allow(clippy::too_many_arguments)]
+    pub fn emit_compute_channel_init_volta(
+        &mut self,
+        compute_class: u32,
+        spa_version: u32,
+        shared_mem_window_va: u64,
+        local_mem_window_va: u64,
+        local_mem_scratch_va: u64,
+        scratch_bytes_per_sm: u32,
+        num_tpc: u32,
+        tex_pool_dummy_va: u64,
+        init_sem_va: u64,
+        init_sem_payload: u32,
+    ) {
+        let cls = if compute_class != 0 {
+            compute_class
+        } else {
+            CLASS_VOLTA_COMPUTE_A
+        };
+        // Bind VOLTA_COMPUTE_A (0xC3C0) onto Subchannel 1 (method 0x0000)
+        self.push_inc1(1, 0x0000, cls);
+        // NoOperation (0x0100) + WaitForIdle (0x0110)
+        self.push_inc1(1, 0x0100, 0x0000_0000);
+        self.push_inc1(1, 0x0110, 0x0000_0000);
+
+        // SetShaderExceptions (0x1528) -> 0
+        self.push_inc1(1, 0x1528, 0x0000_0000);
+
+        // 64-bit SetShaderSharedMemoryWindowA/B (0x02A0..0x02A4) & SetShaderLocalMemoryWindowA/B (0x07B0..0x07B4)
+        self.push_inc_slice(
+            1,
+            0x02a0,
+            &[
+                (shared_mem_window_va >> 32) as u32,
+                shared_mem_window_va as u32,
+            ],
+        );
+        self.push_inc_slice(
+            1,
+            0x07b0,
+            &[
+                (local_mem_window_va >> 32) as u32,
+                local_mem_window_va as u32,
+            ],
+        );
+
+        // SetSpaVersion (0x0310) -> e.g. 0x0700 (SM 7.0)
+        self.push_inc1(1, 0x0310, spa_version);
+
+        // Configure all 64 CWD queue slots (0x0248: 20 entries per slot, matching CUDA 12.1 GV100 init)
+        for slot in (0..64u32).rev() {
+            self.push_inc1(1, 0x0248, 0x0014_0000 | slot);
+        }
+        self.push_inc1(1, 0x023c, 0x0000_0001);
+        self.push_inc1(1, 0x0250, 0x0000_0001);
+
+        // SetShaderLocalMemoryA/B (0x0790..0x0794) + NonThrottled (0x0200..0x0208) + ThrottledC (0x02EC)
+        let aligned_per_sm = (scratch_bytes_per_sm.max(0x8000)) & !0x7fff;
+        let tpc_cnt = num_tpc.max(1);
+        self.push_inc_slice(
+            1,
+            0x0790,
+            &[
+                (local_mem_scratch_va >> 32) as u32,
+                local_mem_scratch_va as u32,
+            ],
+        );
+        self.push_inc_slice(1, 0x0200, &[0x0000_0000, aligned_per_sm, tpc_cnt * 2]);
+        self.push_inc1(1, 0x02ec, tpc_cnt);
+
+        // Dummy texture header (0x1574..0x157C) & sampler (0x155C..0x1564) pools
+        self.push_inc_slice(
+            1,
+            0x1574,
+            &[
+                (tex_pool_dummy_va >> 32) as u32,
+                tex_pool_dummy_va as u32,
+                0x0000_0000,
+            ],
+        );
+        self.push_inc_slice(
+            1,
+            0x155c,
+            &[
+                (tex_pool_dummy_va >> 32) as u32,
+                tex_pool_dummy_va as u32,
+                0x0000_0000,
+            ],
+        );
+
+        self.emit_invalidate_shader_caches(0x0000_1011);
+        self.emit_report_semaphore_release(init_sem_va, init_sem_payload);
+    }
+
     /// Invalidate SM instruction / data / constant caches (`0x087 * 4 = 0x021C`).
     /// Flags: `0x0001` = Instruction, `0x0004` = FlushData, `0x0010` = Data, `0x1000` = Constant.
     pub fn emit_invalidate_shader_caches(&mut self, flags: u32) {
@@ -193,6 +289,36 @@ impl PushbufferBuilder {
         self.push_inc1(1, 0x02b4, (qmd_gpu_va >> 8) as u32);
         // SEND_SIGNALING_PCAS_B = 0x3 (INVALIDATE_COPY_SCHEDULE)
         self.push_inc1(1, 0x02bc, 0x0000_0003);
+    }
+
+    /// Stream a 64-word Volta **QMD v02.02** directly inline from the Pushbuffer via
+    /// `SET_INLINE_QMD_ADDRESS_A/B (0x0318..0x031C)` + `LOAD_INLINE_QMD_DATA(0..63) (0x0320..0x041C)`
+    /// (`0x2042_20c6`, 67 words total — zero external PCAS DRAM fetch latency!).
+    pub fn emit_launch_inline_qmd_v02(&mut self, qmd_scratch_gpu_va: u64, qmd_words: &[u32; 64]) {
+        assert_eq!(
+            qmd_scratch_gpu_va & 0xff,
+            0,
+            "Volta inline QMD scratch GPU VA must be 256-byte aligned"
+        );
+        self.words.push(method_inc(1, 0x0318, 66));
+        self.words.push((qmd_scratch_gpu_va >> 40) as u32);
+        self.words.push((qmd_scratch_gpu_va >> 8) as u32);
+        self.words.extend_from_slice(qmd_words);
+    }
+
+    /// Volta `VOLTA_CHANNEL_GPFIFO_A (0xC36F)` exact-equality hardware barrier (`NVC36F_SEMAPHORED = 0x1001`:
+    /// `OPERATION_ACQUIRE (1) | ACQUIRE_SWITCH_ENABLED (1<<12)`), safe for arbitrary 32-bit payloads.
+    pub fn emit_volta_semaphore_acquire(&mut self, sem_gpu_va: u64, expected_payload: u32) {
+        self.push_inc_slice(
+            0,
+            0x0010,
+            &[
+                (sem_gpu_va >> 32) as u32,
+                sem_gpu_va as u32,
+                expected_payload,
+                0x0000_1001,
+            ],
+        );
     }
 
     /// GPU-internal hardware barrier (`Host PFIFO SEMAPHORE_ACQUIRE`, subch 0, method `0x0010`):
@@ -264,5 +390,18 @@ mod tests {
         let mut pb = PushbufferBuilder::with_capacity(16);
         pb.emit_launch_qmd(0x0f_0032_2000);
         assert_eq!(pb.words(), &[0x2001_20ad, 0x0f00_3220, 0x2001_20af, 0x0000_0003]);
+    }
+
+    #[test]
+    fn verify_volta_inline_qmd_header_matches_gv100_trace() {
+        let mut pb = PushbufferBuilder::with_capacity(80);
+        let mut qmd = [0u32; 64];
+        qmd[18] = 0x0100_0022;
+        pb.emit_launch_inline_qmd_v02(0x0000_0002_0680_8000, &qmd);
+        assert_eq!(pb.words().len(), 67);
+        assert_eq!(pb.words()[0], 0x2042_20c6);
+        assert_eq!(pb.words()[1], 0x0000_0000);
+        assert_eq!(pb.words()[2], 0x0206_8080);
+        assert_eq!(pb.words()[3 + 18], 0x0100_0022);
     }
 }

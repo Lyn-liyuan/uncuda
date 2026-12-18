@@ -182,7 +182,7 @@ pub fn extract_cubin_kernels(
         });
     }
 
-    let default_param_off: u32 = if sm_arch >= 80 { 0x160 } else { 0x140 };
+    let default_param_off: u32 = if sm_arch >= 70 { 0x160 } else { 0x140 };
     let mut kernels = BTreeMap::new();
 
     for sec in &sections {

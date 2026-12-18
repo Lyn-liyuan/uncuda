@@ -26,8 +26,10 @@ use rfdetr_abi::{
 use rfdetr_sass_pack::{KernelId, kernel_spec};
 use std::collections::BTreeMap;
 use tegra_nvgpu_hal::{
-    BlockDim, CpuCachePolicy, GridDim, MappedGpuBuffer, PushbufferBuilder, QmdLaunchDesc,
-    QmdReleaseSemaphore, TegraGpuContext, build_cbank0_sm53, encode_qmd_v01_07,
+    BlockDim, CLASS_VOLTA_COMPUTE_A, CpuCachePolicy, GridDim, MappedGpuBuffer, PushbufferBuilder,
+    QmdLaunchDesc, QmdReleaseSemaphore, TegraGpuContext, VOLTA_LOCAL_MEM_WINDOW_BASE,
+    VOLTA_SHARED_MEM_WINDOW_BASE, build_cbank0_sm53, build_cbank0_sm70, encode_qmd_v01_07,
+    encode_qmd_v02_02,
 };
 
 const REPORT_DONE_MAGIC: u32 = 0x5246_4431; // "RFD1"
@@ -349,6 +351,8 @@ pub struct RfDetrCompiledEngine {
     qmd_base_va: u64,
     sync_base_va: u64,
     topk_page_va: u64,
+    is_volta: bool,
+    encoded_qmds: Vec<[u32; 64]>,
     qmd_meta: Vec<QmdTraceMeta>,
     pb_buf: MappedGpuBuffer,
     pb_words: u32,
@@ -1615,7 +1619,13 @@ impl RfDetrCompiledEngine {
         let cb0_base_va = desc_buf.gpu_va + (cb0_section_off as u64);
         let sync_base_va = desc_buf.gpu_va + (sync_section_off as u64);
 
-        let mut pb = PushbufferBuilder::with_capacity(qmd_count * 12 + qmd_count + 32);
+        let is_volta = ctx.props.compute_class >= CLASS_VOLTA_COMPUTE_A;
+        let pb_cap = if is_volta {
+            qmd_count * 76 + qmd_count + 64
+        } else {
+            qmd_count * 12 + qmd_count + 32
+        };
+        let mut pb = PushbufferBuilder::with_capacity(pb_cap);
         // Self-resetting static Pushbuffer preamble: clear all inter-QMD sync words,
         // TopKOutputPage header, and channel report word via in-silicon I2M DMA (`sysmembar = true`).
         let zero_sync = vec![0u32; qmd_count];
@@ -1624,6 +1634,7 @@ impl RfDetrCompiledEngine {
         pb.emit_inline_write(ctx.report_semaphore_va(), &[0], true);
         pb.emit_invalidate_shader_caches(0x0000_1011);
 
+        let mut encoded_qmds = Vec::with_capacity(qmd_count);
         for (idx, item) in qmds.iter().enumerate() {
             let spec = kernel_spec(item.kernel);
             let (prog_off, prog_va, c2_opt) = ctx.kernel_placement(item.kernel);
@@ -1632,10 +1643,20 @@ impl RfDetrCompiledEngine {
             let sync_va = sync_base_va + ((idx * 4) as u64);
             let sync_payload = 0x2000_0000u32 | ((idx as u32) + 1);
 
-            let cb0_img = build_cbank0_sm53(item.grid, item.block, &item.params);
+            let cb0_img = if is_volta {
+                build_cbank0_sm70(
+                    item.grid,
+                    item.block,
+                    VOLTA_SHARED_MEM_WINDOW_BASE,
+                    VOLTA_LOCAL_MEM_WINDOW_BASE,
+                    &item.params,
+                )
+            } else {
+                build_cbank0_sm53(item.grid, item.block, &item.params)
+            };
             desc_buf.buf.write_bytes(cb0_off, &cb0_img);
 
-            let qmd_words = encode_qmd_v01_07(&QmdLaunchDesc {
+            let qmd_desc = QmdLaunchDesc {
                 program_offset: prog_off,
                 program_gpu_va: prog_va,
                 grid: item.grid,
@@ -1650,11 +1671,22 @@ impl RfDetrCompiledEngine {
                     gpu_va: sync_va,
                     payload: sync_payload,
                 }),
-            });
+            };
+            let qmd_words = if is_volta {
+                encode_qmd_v02_02(&qmd_desc, spec.sm_arch)
+            } else {
+                encode_qmd_v01_07(&qmd_desc)
+            };
             desc_buf.buf.write_pod(qmd_off, &qmd_words);
+            encoded_qmds.push(qmd_words);
 
-            pb.emit_launch_qmd(qmd_base_va + ((idx * 256) as u64));
-            pb.emit_host_semaphore_acquire(sync_va, sync_payload);
+            if is_volta {
+                pb.emit_launch_inline_qmd_v02(qmd_base_va + ((idx * 256) as u64), &qmd_words);
+                pb.emit_volta_semaphore_acquire(sync_va, sync_payload);
+            } else {
+                pb.emit_launch_qmd(qmd_base_va + ((idx * 256) as u64));
+                pb.emit_host_semaphore_acquire(sync_va, sync_payload);
+            }
         }
 
         // Final L2 dirty write-back flush + end-of-graph report semaphore
@@ -1704,6 +1736,8 @@ impl RfDetrCompiledEngine {
             qmd_base_va,
             sync_base_va,
             topk_page_va,
+            is_volta,
+            encoded_qmds,
             qmd_meta,
             pb_buf,
             pb_words: pb.word_len(),
@@ -1725,7 +1759,12 @@ impl RfDetrCompiledEngine {
             .alloc_ctrl_buffer(ts_bytes)
             .map_err(|e| format!("alloc profile ts_buf failed: {e}"))?;
 
-        let mut prof_pb = PushbufferBuilder::with_capacity(self.qmd_count * 18 + 64);
+        let prof_cap = if self.is_volta {
+            self.qmd_count * 84 + 64
+        } else {
+            self.qmd_count * 18 + 64
+        };
+        let mut prof_pb = PushbufferBuilder::with_capacity(prof_cap);
         let zero_sync = vec![0u32; self.qmd_count];
         prof_pb.emit_inline_write(self.sync_base_va, &zero_sync, false);
         prof_pb.emit_inline_write(self.topk_page_va, &[0, 0, 0, 0], false);
@@ -1736,8 +1775,16 @@ impl RfDetrCompiledEngine {
         for idx in 0..self.qmd_count {
             let sync_va = self.sync_base_va + ((idx * 4) as u64);
             let sync_payload = 0x2000_0000u32 | ((idx as u32) + 1);
-            prof_pb.emit_launch_qmd(self.qmd_base_va + ((idx * 256) as u64));
-            prof_pb.emit_host_semaphore_acquire(sync_va, sync_payload);
+            if self.is_volta {
+                prof_pb.emit_launch_inline_qmd_v02(
+                    self.qmd_base_va + ((idx * 256) as u64),
+                    &self.encoded_qmds[idx],
+                );
+                prof_pb.emit_volta_semaphore_acquire(sync_va, sync_payload);
+            } else {
+                prof_pb.emit_launch_qmd(self.qmd_base_va + ((idx * 256) as u64));
+                prof_pb.emit_host_semaphore_acquire(sync_va, sync_payload);
+            }
             prof_pb.emit_report_timestamp_release(
                 ts_buf.gpu_va + (((idx + 1) * 16) as u64),
                 0x7000_0000u32 | ((idx as u32) + 1),

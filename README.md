@@ -158,25 +158,28 @@ Instead of linking `libcuda.so`, `libcudart.so`, or even `libc`, [`crates/tegra-
 
 ```text
 uncuda/
-├── .cargo/config.toml          # Zero-C-toolchain rust-lld static aarch64-unknown-linux-musl config
+├── .cargo/config.toml          # Zero-C-toolchain rust-lld static aarch64 & x86_64 musl config
 ├── LICENSE                     # Apache License 2.0
 ├── assets/                     # Real-silicon GM20B detection & instance segmentation showcase
 ├── docs/
-│   ├── ARCHITECTURE.md         # Zero-copy SMMU VA layout, static Pushbuffer & subsystem specs
+│   ├── ARCHITECTURE.md         # Zero-copy SMMU/UVA layout, static Pushbuffer & subsystem specs
 │   ├── HARDWARE_SURVEY.md      # Tegra /dev/nvmap + /dev/nvhost-*-gpu UAPI & QMD v01.07 silicon survey
+│   ├── DGX_V100_SURVEY.md      # Discrete dGPU (/dev/nvidiactl + UVM + Volta QMD v02.02) & /raid Docker guide
 │   └── CUDA_BENCHMARK.md       # Full 5-stack speed & unified physical DRAM benchmark report
 ├── scripts/
-│   ├── deploy_and_verify.sh    # Cross-build, ELF/ldd zero-dependency audit & remote silicon verification
+│   ├── deploy_and_verify.sh    # Jetson ARM64 cross-build, ELF/ldd zero-dependency audit & silicon verification
+│   ├── dgx_docker_setup.sh     # Persistent /raid-mapped NVIDIA Docker container provisioner (0 rootfs usage)
+│   ├── deploy_and_verify_dgx.sh# x86_64 Volta sm_70 container build, ELF/ldd audit & 6-model verification
 │   └── bench_official_cuda.sh  # Timeout-guarded Uncuda vs. cuBLAS/cuDNN/TensorRT 8.2 benchmark runner
 ├── tools/
 │   ├── export_rfdw.py          # Official RF-DETR checkpoint -> .rfdw v2 flat weights & PyTorch Golden exporter
 │   ├── export_trt82_onnx.py    # TensorRT 8.2 ONNX exporter (static zero-pad bilinear gather + constant folding)
 │   └── cuda_official_bench.cu  # Native C++ Official CUDA + cuBLAS + cuDNN + TensorRT 8.2 reference runner
 └── crates/
-    ├── rfdetr-abi/             # #![no_std] #[repr(C)] Host <-> GPU constant-bank ABI & SMMU memory map
+    ├── rfdetr-abi/             # #![no_std] #[repr(C)] Host <-> GPU constant-bank ABI & SMMU/UVA memory map
     ├── rfdetr-kernels/         # #![no_std] nvptx64-nvidia-cuda pure Rust + inline PTX 6.5 GPU kernels
-    ├── rfdetr-sass-pack/       # Pure-Rust ELF64 Cubin stripper + prebuilt/sm_53 bare-SASS cache
-    ├── tegra-nvgpu-hal/        # Zero-libc ARM64 svc #0 syscall HAL (/dev/nvmap, /dev/nvgpu, QMD, GPFIFO)
+    ├── rfdetr-sass-pack/       # Pure-Rust ELF64 Cubin stripper + prebuilt/{sm_53,sm_70} bare-SASS caches
+    ├── tegra-nvgpu-hal/        # Zero-libc ARM64 (svc #0) & x86_64 (syscall) HAL (Tegra nvgpu + dGPU RM/UVM)
     ├── tegra-media-io/         # Pure-Rust zero-FFmpeg RTSP/RTP H.264/H.265 depacketizer & NVDEC DMA-BUF ring
     └── uncuda/                 # Static Zero-CUDA inference engine, PTIMER silicon profiler & CLI
 ```
@@ -186,15 +189,19 @@ uncuda/
 ## Quick Start
 
 ### 1. Build Out-of-the-Box (No CUDA Toolkit Required!)
-Verified stripped bare-SASS binaries for `sm_53` are checked into [`crates/rfdetr-sass-pack/prebuilt/sm_53/`](crates/rfdetr-sass-pack/prebuilt/sm_53), so you can run all unit tests and cross-compile the pure-static ARM64 Linux binary on macOS or Linux **without installing CUDA**:
+Verified stripped bare-SASS binaries for both Jetson Maxwell `sm_53` ([`prebuilt/sm_53/`](crates/rfdetr-sass-pack/prebuilt/sm_53)) and Datacenter Volta `sm_70` ([`prebuilt/sm_70/`](crates/rfdetr-sass-pack/prebuilt/sm_70)) are checked into the repository, so you can run all unit tests and cross-compile pure-static ARM64 or x86_64 Linux binaries on macOS or Linux **without installing CUDA**:
 
 ```bash
-# Run offline unit tests (QMD v01.07 bitfields, VA allocator, ELF SASS stripper, NEON f16 tile packer, RTSP)
+# Run offline unit tests (QMD v01.07 & Volta QMD v02.02 bitfields, VA allocator, ELF SASS stripper, f16 tile packer, RTSP)
 cargo test --workspace
 
-# Cross-compile the 826 KiB 100% static Zero-CUDA ARM64 binary (uses rust-lld, zero C cross-compiler needed)
+# Cross-compile the 100% static Zero-CUDA ARM64 Jetson binary (`sm_53`)
 rustup target add aarch64-unknown-linux-musl
-cargo build --release --target aarch64-unknown-linux-musl -p uncuda
+UNCUDA_SM_ARCH=sm_53 cargo build --release --target aarch64-unknown-linux-musl -p uncuda
+
+# Cross-compile the 100% static Zero-CUDA x86_64 Datacenter dGPU binary (`sm_70`, Tesla V100)
+rustup target add x86_64-unknown-linux-musl
+UNCUDA_SM_ARCH=sm_70 cargo build --release --target x86_64-unknown-linux-musl -p uncuda
 ```
 
 *(Optional)* If you modify GPU kernels in [`crates/rfdetr-kernels`](crates/rfdetr-kernels), `build.rs` automatically recompiles `#![no_std]` Rust -> PTX -> bare SASS using either a local `PTXAS=/path/to/ptxas` or a target board over SSH (`UNCUDA_PTXAS_SSH=user@jetson-host`).
@@ -211,6 +218,10 @@ python3 tools/export_rfdw.py --variant seg-small --out weights/rf-detr-seg-small
 
 # One-command static ELF audit (`ldd` + `env -i`) & end-to-end GPU inference on your Jetson board
 ./scripts/deploy_and_verify.sh user@jetson-host
+
+# Or provision a /raid-backed NVIDIA Docker container & verify on an x86_64 Tesla V100 dGPU server:
+UNCUDA_RAID_DIR=/raid/uncuda ./scripts/dgx_docker_setup.sh user@dgx-host
+UNCUDA_RAID_DIR=/raid/uncuda UNCUDA_GPU_INDEX=0 ./scripts/deploy_and_verify_dgx.sh user@dgx-host
 
 # Or run detection / instance segmentation directly on the target device under empty environment (`env -i`):
 env -i ./uncuda segment \

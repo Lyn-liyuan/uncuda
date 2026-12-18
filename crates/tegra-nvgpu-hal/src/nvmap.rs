@@ -6,6 +6,7 @@
 //! - Maps buffers into CPU userspace with explicit cache maintenance (`WB`, `INV`, `WB_INV`)
 //!   or uncached `WriteCombine` semantics.
 
+use crate::dgpu_rm_uvm::{DgpuUnifiedAllocation, dgpu_live_allocated_bytes, dgpu_peak_allocated_bytes};
 use crate::syscall::{
     MAP_SHARED, O_CLOEXEC, O_RDWR, PROT_READ, PROT_WRITE, SysError, io, ior, iow, iowr,
     memory_barrier_sy, sys_close, sys_ioctl, sys_mmap, sys_munmap, sys_open,
@@ -103,25 +104,47 @@ pub struct NvMapClient {
 
 impl NvMapClient {
     pub fn open() -> Result<Self, SysError> {
-        let fd = sys_open(b"/dev/nvmap\0", O_RDWR | O_CLOEXEC)?;
-        Ok(Self { fd })
+        match sys_open(b"/dev/nvmap\0", O_RDWR | O_CLOEXEC) {
+            Ok(fd) => Ok(Self { fd }),
+            Err(nvmap_err) => {
+                // On discrete NVIDIA dGPUs (e.g., Tesla V100 `/dev/nvidiactl` + `/dev/nvidia-uvm`),
+                // memory is allocated via `DgpuRmUvmDriver` rather than Tegra `/dev/nvmap`.
+                if let Ok(ctl_fd) = sys_open(b"/dev/nvidiactl\0", O_RDWR | O_CLOEXEC) {
+                    let _ = sys_close(ctl_fd);
+                    Ok(Self { fd: -1 })
+                } else {
+                    Err(nvmap_err)
+                }
+            }
+        }
     }
 
     pub const fn raw_fd(&self) -> i32 {
         self.fd
     }
 
-    /// Exact unified physical DRAM bytes currently allocated via `/dev/nvmap` in this process.
+    /// Exact physical DRAM / HBM2+Sysmem bytes currently allocated in this process.
     pub fn live_allocated_bytes(&self) -> usize {
-        NVMAP_LIVE_BYTES.load(Ordering::Relaxed)
+        if self.fd < 0 {
+            dgpu_live_allocated_bytes()
+        } else {
+            NVMAP_LIVE_BYTES.load(Ordering::Relaxed)
+        }
     }
 
-    /// Peak unified physical DRAM bytes simultaneously allocated via `/dev/nvmap` in this process.
+    /// Peak physical DRAM / HBM2+Sysmem bytes simultaneously allocated in this process.
     pub fn peak_allocated_bytes(&self) -> usize {
-        NVMAP_PEAK_BYTES.load(Ordering::Relaxed)
+        if self.fd < 0 {
+            dgpu_peak_allocated_bytes()
+        } else {
+            NVMAP_PEAK_BYTES.load(Ordering::Relaxed)
+        }
     }
 
     pub fn available_heaps(&self) -> Result<u64, SysError> {
+        if self.fd < 0 {
+            return Ok(0);
+        }
         let mut arg = NvMapAvailableHeaps::default();
         unsafe {
             sys_ioctl(
@@ -255,6 +278,7 @@ impl NvMapClient {
             cpu_ptr,
             size: aligned_size,
             policy,
+            dgpu_alloc: None,
         };
         buf.flush_cpu_writes();
         Ok(buf)
@@ -282,11 +306,13 @@ impl NvMapClient {
 
 impl Drop for NvMapClient {
     fn drop(&mut self) {
-        let _ = sys_close(self.fd);
+        if self.fd >= 0 {
+            let _ = sys_close(self.fd);
+        }
     }
 }
 
-/// A unified physical memory buffer shared zero-copy between CPU and GPU SMMU.
+/// A unified physical memory buffer shared zero-copy between CPU and GPU SMMU / GMMU.
 pub struct NvMapBuffer {
     nvmap_fd: i32,
     handle: u32,
@@ -296,6 +322,7 @@ pub struct NvMapBuffer {
     cpu_ptr: *mut u8,
     size: usize,
     policy: CpuCachePolicy,
+    dgpu_alloc: Option<DgpuUnifiedAllocation>,
 }
 
 // Safety: represents an exclusive owned unified physical memory region.
@@ -303,6 +330,46 @@ unsafe impl Send for NvMapBuffer {}
 unsafe impl Sync for NvMapBuffer {}
 
 impl NvMapBuffer {
+    /// Wrap a discrete NVIDIA dGPU RM+UVM buffer (`VIDMEM` via BAR1 or PCIe-coherent `SYSMEM`).
+    pub fn from_dgpu_allocation(alloc: DgpuUnifiedAllocation) -> Self {
+        let cpu_ptr = alloc.cpu_ptr;
+        let size = alloc.alloc_size;
+        Self {
+            nvmap_fd: -1,
+            handle: alloc.h_memory,
+            dmabuf_fd: -1,
+            owns_separate_dmabuf: false,
+            owns_handle: false,
+            cpu_ptr,
+            size,
+            policy: CpuCachePolicy::WriteCombine,
+            dgpu_alloc: Some(alloc),
+        }
+    }
+
+    /// Create an empty placeholder `NvMapBuffer` (used for unused Tegra-only fields on dGPU).
+    pub const fn empty_placeholder() -> Self {
+        Self {
+            nvmap_fd: -1,
+            handle: 0,
+            dmabuf_fd: -1,
+            owns_separate_dmabuf: false,
+            owns_handle: false,
+            cpu_ptr: core::ptr::null_mut(),
+            size: 0,
+            policy: CpuCachePolicy::WriteCombine,
+            dgpu_alloc: None,
+        }
+    }
+
+    pub fn teardown_dgpu_if_any(&mut self) {
+        if let Some(mut dgpu) = self.dgpu_alloc.take() {
+            dgpu.teardown();
+            self.cpu_ptr = core::ptr::null_mut();
+            self.size = 0;
+        }
+    }
+
     #[inline]
     pub const fn handle(&self) -> u32 {
         self.handle
@@ -420,11 +487,17 @@ impl NvMapBuffer {
 
 impl Drop for NvMapBuffer {
     fn drop(&mut self) {
-        let _ = unsafe { sys_munmap(self.cpu_ptr, self.size) };
+        if let Some(mut dgpu) = self.dgpu_alloc.take() {
+            dgpu.teardown();
+            return;
+        }
+        if !self.cpu_ptr.is_null() && self.size > 0 {
+            let _ = unsafe { sys_munmap(self.cpu_ptr, self.size) };
+        }
         if self.owns_separate_dmabuf && self.dmabuf_fd >= 0 {
             let _ = sys_close(self.dmabuf_fd);
         }
-        if self.owns_handle {
+        if self.owns_handle && self.nvmap_fd >= 0 {
             NVMAP_LIVE_BYTES.fetch_sub(self.size, Ordering::Relaxed);
             let _ = unsafe {
                 sys_ioctl(

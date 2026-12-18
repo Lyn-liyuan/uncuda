@@ -75,6 +75,19 @@ unsafe fn f32x4_to_f16x4_neon(src4: *const u8) -> [u16; 4] {
     out
 }
 
+#[cfg(all(target_arch = "x86_64", target_feature = "f16c", target_feature = "avx"))]
+#[inline]
+unsafe fn f32x8_to_f16x8_f16c(src8: *const u8) -> [u16; 8] {
+    use core::arch::x86_64::{_MM_FROUND_TO_NEAREST_INT, _mm_storeu_si128, _mm256_cvtps_ph, _mm256_loadu_ps};
+    let mut out = [0u16; 8];
+    unsafe {
+        let v = _mm256_loadu_ps(src8 as *const f32);
+        let h = _mm256_cvtps_ph::<_MM_FROUND_TO_NEAREST_INT>(v);
+        _mm_storeu_si128(out.as_mut_ptr() as *mut _, h);
+    }
+    out
+}
+
 /// Pack a row-major FP32 matrix `B [n, k]` directly into a destination slice of size
 /// `packed_f16_tile_bytes(n, k)` (`[n_tiles, k_tiles, 16, 64]` little-endian `f16`).
 pub fn pack_weight_f16_tiles_into(src_bytes: &[u8], n: usize, k: usize, dst: &mut [u8]) {
@@ -116,6 +129,40 @@ pub fn pack_weight_f16_tiles_into(src_bytes: &[u8], n: usize, k: usize, dst: &mu
                         tile[832 + bc] = h3[1];
                         tile[896 + bc] = h3[2];
                         tile[960 + bc] = h3[3];
+                    }
+                }
+                let tile_bytes =
+                    unsafe { core::slice::from_raw_parts(tile.as_ptr() as *const u8, 2048) };
+                dst[out_off..out_off + 2048].copy_from_slice(tile_bytes);
+                out_off += 2048;
+                continue;
+            }
+
+            #[cfg(all(target_arch = "x86_64", target_feature = "f16c", target_feature = "avx"))]
+            if bk_max == 16 {
+                for gn in (nt * 64)..gn_end {
+                    let bc = gn - nt * 64;
+                    let row_off = (gn * k + gk_base) * 4;
+                    unsafe {
+                        let p = src_bytes.as_ptr().add(row_off);
+                        let h0 = f32x8_to_f16x8_f16c(p);
+                        let h1 = f32x8_to_f16x8_f16c(p.add(32));
+                        tile[bc] = h0[0];
+                        tile[64 + bc] = h0[1];
+                        tile[128 + bc] = h0[2];
+                        tile[192 + bc] = h0[3];
+                        tile[256 + bc] = h0[4];
+                        tile[320 + bc] = h0[5];
+                        tile[384 + bc] = h0[6];
+                        tile[448 + bc] = h0[7];
+                        tile[512 + bc] = h1[0];
+                        tile[576 + bc] = h1[1];
+                        tile[640 + bc] = h1[2];
+                        tile[704 + bc] = h1[3];
+                        tile[768 + bc] = h1[4];
+                        tile[832 + bc] = h1[5];
+                        tile[896 + bc] = h1[6];
+                        tile[960 + bc] = h1[7];
                     }
                 }
                 let tile_bytes =

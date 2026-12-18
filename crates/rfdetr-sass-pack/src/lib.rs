@@ -147,7 +147,7 @@ mod tests {
             assert_eq!(spec.sass.len() % 64, 0, "{} SASS must be 64B multiple", spec.name);
             assert!(spec.reg_count >= 4 && spec.reg_count <= 255);
             assert_eq!(spec.stack_frame_bytes, 0, "{} has unexpected local stack frame", spec.name);
-            let expected_cbank_off = if spec.sm_arch >= 80 { 0x160 } else { 0x140 };
+            let expected_cbank_off = if spec.sm_arch >= 70 { 0x160 } else { 0x140 };
             assert_eq!(spec.param_cbank_offset, expected_cbank_off);
             assert_eq!(cubin_elf::sha256_hex(spec.sass), spec.sass_sha256);
         }

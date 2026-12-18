@@ -59,9 +59,15 @@ fn main() {
     println!("cargo:rerun-if-env-changed=UNCUDA_FORCE_PREBUILT");
     println!("cargo:rerun-if-env-changed=RFDETR_FORCE_PREBUILT");
 
+    let target_arch = env::var("CARGO_CFG_TARGET_ARCH").unwrap_or_default();
+    let default_sm = if target_arch == "x86_64" {
+        "sm_70"
+    } else {
+        "sm_53"
+    };
     let sm_arch = env::var("UNCUDA_SM_ARCH")
         .or_else(|_| env::var("JETSON_SM_ARCH"))
-        .unwrap_or_else(|_| "sm_53".to_string());
+        .unwrap_or_else(|_| default_sm.to_string());
     let prebuilt_dir = manifest_dir.join("prebuilt").join(&sm_arch);
     let force_prebuilt = env::var("UNCUDA_FORCE_PREBUILT")
         .or_else(|_| env::var("RFDETR_FORCE_PREBUILT"))
@@ -129,35 +135,53 @@ fn compile_rust_kernels_to_ptx(
 ) -> Result<String, String> {
     let abi_rlib = out_dir.join("librfdetr_abi.rlib");
     let ptx_path = out_dir.join(format!("rfdetr_kernels_{sm_arch}.ptx"));
+    let sm_num: u32 = sm_arch
+        .strip_prefix("sm_")
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(53);
 
-    // Step 1: Compile `#![no_std]` `rfdetr-abi` for `nvptx64-nvidia-cuda`
-    let status_abi = Command::new("rustup")
-        .args([
-            "run",
-            "nightly",
-            "rustc",
-            "--edition=2024",
-            "--crate-name=rfdetr_abi",
-            "--crate-type=rlib",
-            "--target=nvptx64-nvidia-cuda",
-            "-O",
-            "-C",
-            &format!("target-cpu={sm_arch}"),
-            "-C",
-            "target-feature=+ptx65",
-            "-o",
-        ])
-        .arg(&abi_rlib)
-        .arg(abi_dir.join("src/lib.rs"))
-        .output()
-        .map_err(|e| format!("failed to invoke rustup nightly rustc for rfdetr-abi: {e}"))?;
+    // Select PTX ISA version compatible with both `rustc +nightly` LLVM and target `ptxas`:
+    // - `sm_53..sm_75` (Maxwell/Pascal/Volta/Turing, compatible with CUDA 10.2..12.x `ptxas`): `.version 6.5`
+    // - `sm_80+` (Ampere/Hopper CUDA 11.8+/12.x `ptxas`): `+ptx78`
+    let candidate_ptx_feats: &[&str] = if sm_num >= 80 {
+        &["+ptx78", "+ptx70"]
+    } else {
+        &["+ptx65", "+ptx70", "+ptx78"]
+    };
 
-    if !status_abi.status.success() {
-        return Err(format!(
-            "rustc nvptx64 failed on rfdetr-abi: {}",
-            String::from_utf8_lossy(&status_abi.stderr)
-        ));
+    let mut chosen_ptx_feat: Option<&str> = None;
+    let mut last_abi_err = String::new();
+    for &feat in candidate_ptx_feats {
+        let status_abi = Command::new("rustup")
+            .args([
+                "run",
+                "nightly",
+                "rustc",
+                "--edition=2024",
+                "--crate-name=rfdetr_abi",
+                "--crate-type=rlib",
+                "--target=nvptx64-nvidia-cuda",
+                "-O",
+                "-C",
+                &format!("target-cpu={sm_arch}"),
+                "-C",
+                &format!("target-feature={feat}"),
+                "-o",
+            ])
+            .arg(&abi_rlib)
+            .arg(abi_dir.join("src/lib.rs"))
+            .output()
+            .map_err(|e| format!("failed to invoke rustup nightly rustc for rfdetr-abi: {e}"))?;
+
+        if status_abi.status.success() {
+            chosen_ptx_feat = Some(feat);
+            break;
+        } else {
+            last_abi_err = String::from_utf8_lossy(&status_abi.stderr).into_owned();
+        }
     }
+    let ptx_feat = chosen_ptx_feat
+        .ok_or_else(|| format!("rustc nvptx64 failed on rfdetr-abi: {last_abi_err}"))?;
 
     // Step 2: Compile `#![no_std]` `rfdetr-kernels` to pure PTX assembly
     let extern_arg = format!("rfdetr_abi={}", abi_rlib.display());
@@ -180,7 +204,7 @@ fn compile_rust_kernels_to_ptx(
             "-C",
             &format!("target-cpu={sm_arch}"),
             "-C",
-            "target-feature=+ptx65",
+            &format!("target-feature={ptx_feat}"),
             "--emit=asm",
             "--extern",
             &extern_arg,
@@ -198,7 +222,13 @@ fn compile_rust_kernels_to_ptx(
         ));
     }
 
-    fs::read_to_string(&ptx_path).map_err(|e| format!("failed reading emitted PTX: {e}"))
+    let mut ptx = fs::read_to_string(&ptx_path).map_err(|e| format!("failed reading emitted PTX: {e}"))?;
+    if sm_num <= 75 && ptx_feat != "+ptx65" {
+        ptx = ptx
+            .replacen(".version 7.0", ".version 6.5", 1)
+            .replacen(".version 7.8", ".version 6.5", 1);
+    }
+    Ok(ptx)
 }
 
 fn assemble_ptx_to_cubin(

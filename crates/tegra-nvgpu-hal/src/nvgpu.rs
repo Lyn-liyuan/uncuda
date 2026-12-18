@@ -7,6 +7,10 @@
 //! - GPFIFO submission (`SUBMIT_GPFIFO` on SM53/SM62 and `USERD` doorbell abstraction for SM72/SM87),
 //! - Zero-copy mapping of external NV12 `DMA-BUF` video frames into the unified SMMU address space.
 
+use crate::dgpu_rm_uvm::{
+    DgpuRmUvmDriver, VOLTA_LOCAL_MEM_WINDOW_BASE, VOLTA_SHARED_MEM_WINDOW_BASE,
+    VOLTA_UVA_ARENA_BASE, VOLTA_UVA_ARENA_SIZE, probe_dgpu_characteristics,
+};
 use crate::nvmap::{CpuCachePolicy, NvMapBuffer, NvMapClient};
 use crate::pushbuffer::{GpFifoEntry, PushbufferBuilder};
 use crate::syscall::{
@@ -256,13 +260,15 @@ const NVGPU_IOCTL_CHANNEL_SET_ERROR_NOTIFIER: u64 =
 const NVGPU_IOCTL_CHANNEL_ALLOC_GPFIFO_EX: u64 =
     iow::<AllocGpfifoExArgs>(NVGPU_CHAN_IOCTL_MAGIC, 123);
 
-/// Device topology detected at runtime (L4T R32/R35 vs L4T R36 Orin).
+/// Device topology detected at runtime (L4T R32/R35, L4T R36 Orin, or Discrete NVIDIA dGPU RM+UVM).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DeviceNodeTopology {
     /// `/dev/nvhost-ctrl-gpu`, `/dev/nvhost-as-gpu`, `/dev/nvhost-tsg-gpu`, `/dev/nvhost-gpu`
     L4tNvhostGpu,
     /// `/dev/nvgpu/igpu0/ctrl`, ...
     L4tR36Igpu0,
+    /// `/dev/nvidiactl` + `/dev/nvidia<N>` + `/dev/nvidia-uvm` (Discrete PCIe/NVLink dGPU, e.g., Tesla V100)
+    NvidiaDgpuRmUvm,
 }
 
 impl DeviceNodeTopology {
@@ -270,6 +276,7 @@ impl DeviceNodeTopology {
         match self {
             Self::L4tNvhostGpu => "/dev/nvhost-ctrl-gpu",
             Self::L4tR36Igpu0 => "/dev/nvgpu/igpu0/ctrl",
+            Self::NvidiaDgpuRmUvm => "/dev/nvidiactl",
         }
     }
 }
@@ -416,6 +423,8 @@ impl MappedGpuBuffer {
                         "NVGPU_AS_IOCTL_UNMAP_BUFFER",
                     )
                 };
+            } else {
+                self.buf.teardown_dgpu_if_any();
             }
             if let Some(pool) = self.va_pool.take()
                 && let Ok(mut guard) = pool.lock()
@@ -432,14 +441,18 @@ impl Drop for MappedGpuBuffer {
     }
 }
 
-/// Probe `/dev/nvhost-ctrl-gpu` (or `/dev/nvgpu/igpu0/ctrl`) without allocating channels.
+/// Probe Tegra `/dev/nvhost-ctrl-gpu` (`/dev/nvgpu/igpu0/ctrl`) or discrete dGPU `/dev/nvidiactl`
+/// without allocating compute channels.
 pub fn probe_gpu_characteristics() -> Result<(DeviceNodeTopology, GpuCharacteristics), SysError> {
     let (topo, ctrl_fd) = match sys_open(b"/dev/nvhost-ctrl-gpu\0", O_RDWR | O_CLOEXEC) {
         Ok(fd) => (DeviceNodeTopology::L4tNvhostGpu, fd),
-        Err(_) => (
-            DeviceNodeTopology::L4tR36Igpu0,
-            sys_open(b"/dev/nvgpu/igpu0/ctrl\0", O_RDWR | O_CLOEXEC)?,
-        ),
+        Err(_) => match sys_open(b"/dev/nvgpu/igpu0/ctrl\0", O_RDWR | O_CLOEXEC) {
+            Ok(fd) => (DeviceNodeTopology::L4tR36Igpu0, fd),
+            Err(_) => {
+                let ch = probe_dgpu_characteristics()?;
+                return Ok((DeviceNodeTopology::NvidiaDgpuRmUvm, ch));
+            }
+        },
     };
 
     let mut ch = GpuCharacteristics::default();
@@ -498,18 +511,19 @@ pub struct TegraGpuContext {
     as_fd: OwnedFd,
     ctrl_fd: OwnedFd,
     pub nvmap: NvMapClient,
+    dgpu_driver: Option<DgpuRmUvmDriver>,
 }
 
 impl TegraGpuContext {
     /// Initialize a complete zero-CUDA GPU compute context, upload all embedded bare-SASS
-    /// machine-code kernels to `0x0e_0000_0000`, and run the 1-time `0xB1C0` channel bring-up.
+    /// machine-code kernels, and run 1-time Compute Engine (`0xB1C0` Tegra or `0xC3C0` Volta dGPU) bring-up.
     pub fn init() -> Result<Self, SysError> {
         let (topology, raw_ctrl_fd) = match sys_open(b"/dev/nvhost-ctrl-gpu\0", O_RDWR | O_CLOEXEC) {
             Ok(fd) => (DeviceNodeTopology::L4tNvhostGpu, fd),
-            Err(_) => (
-                DeviceNodeTopology::L4tR36Igpu0,
-                sys_open(b"/dev/nvgpu/igpu0/ctrl\0", O_RDWR | O_CLOEXEC)?,
-            ),
+            Err(_) => match sys_open(b"/dev/nvgpu/igpu0/ctrl\0", O_RDWR | O_CLOEXEC) {
+                Ok(fd) => (DeviceNodeTopology::L4tR36Igpu0, fd),
+                Err(_) => return Self::init_dgpu(),
+            },
         };
         let ctrl_fd = OwnedFd(raw_ctrl_fd);
 
@@ -803,6 +817,7 @@ impl TegraGpuContext {
             as_fd,
             ctrl_fd,
             nvmap,
+            dgpu_driver: None,
         };
 
         // 4. Execute 1-time Compute Engine (`0xB1C0`) initialization pushbuffer & verify hardware semaphore
@@ -826,6 +841,118 @@ impl TegraGpuContext {
             return Err(SysError::new(
                 5,
                 "GPU compute channel init semaphore mismatch after GPFIFO sync",
+            ));
+        }
+
+        Ok(ctx)
+    }
+
+    fn alloc_dgpu_mapped(
+        drv: &DgpuRmUvmDriver,
+        pool: &Arc<Mutex<VaRegionAllocator>>,
+        size: usize,
+        prefer_vidmem: bool,
+    ) -> Result<MappedGpuBuffer, SysError> {
+        let align = 0x20_0000usize; // 2 MiB UVM/BAR1 page granularity
+        let aligned_size = (size.max(align) + align - 1) & !(align - 1);
+        let (va, step) = pool.lock().unwrap().alloc(aligned_size as u64)?;
+        match drv.alloc_unified_at(va, aligned_size, prefer_vidmem, false) {
+            Ok(alloc) => Ok(MappedGpuBuffer {
+                buf: NvMapBuffer::from_dgpu_allocation(alloc),
+                gpu_va: va,
+                reserved_va_len: step,
+                as_fd: -1,
+                va_pool: Some(Arc::clone(pool)),
+            }),
+            Err(e) => {
+                pool.lock().unwrap().free(va, step);
+                Err(e)
+            }
+        }
+    }
+
+    /// Initialize a Zero-`libcuda.so` Discrete NVIDIA dGPU (`RM` + `UVM` + Volta `0xC36F`/`0xC3C0`
+    /// + `VOLTA_USERMODE_A` MMIO Doorbell) compute context (e.g., Tesla V100-DGXS-16GB `sm_70`).
+    fn init_dgpu() -> Result<Self, SysError> {
+        let uva_pool = Arc::new(Mutex::new(VaRegionAllocator::new(
+            VOLTA_UVA_ARENA_BASE,
+            VOLTA_UVA_ARENA_SIZE,
+            0x20_0000,
+        )));
+        let drv = DgpuRmUvmDriver::open_and_init_channel(&mut |bytes| {
+            Ok(uva_pool.lock().unwrap().alloc(bytes)?.0)
+        })?;
+        let props = drv.props;
+        let big_pg = if props.big_page_size > 0 {
+            props.big_page_size
+        } else {
+            65536
+        };
+        let nvmap = NvMapClient::open()?;
+
+        let (prog_bytes, const2_bytes, kernel_offsets) = pack_program_and_const2_regions();
+        let mut program_buf = Self::alloc_dgpu_mapped(&drv, &uva_pool, prog_bytes.len(), true)?;
+        program_buf.buf.write_bytes(0, &prog_bytes);
+
+        let mut const2_buf = Self::alloc_dgpu_mapped(&drv, &uva_pool, const2_bytes.len().max(4096), true)?;
+        if !const2_bytes.is_empty() {
+            const2_buf.buf.write_bytes(0, &const2_bytes);
+        }
+
+        // 4 MiB HBM2 local-memory scratch & dummy texture header/sampler pool (covers 80+ SMs x 32 KiB)
+        let dummy_tex_buf = Self::alloc_dgpu_mapped(&drv, &uva_pool, 4 * 1024 * 1024, true)?;
+        // Coherent PCIe Sysmem report semaphore page for 0-syscall CPU doorbell completion polling
+        let ctrl_sem_buf = Self::alloc_dgpu_mapped(&drv, &uva_pool, 4096, false)?;
+
+        let mut ctx = Self {
+            topology: DeviceNodeTopology::NvidiaDgpuRmUvm,
+            props,
+            submit_mode: SubmitMode::UsermodeDoorbell,
+            big_page_size: big_pg,
+            kernel_offsets,
+            next_report_seq: 1,
+            ctrl_va_pool: Arc::clone(&uva_pool),
+            small_data_va_pool: Arc::clone(&uva_pool),
+            external_va_map: Mutex::new(BTreeMap::new()),
+            data_va_pool: Arc::clone(&uva_pool),
+            ctrl_sem_buf,
+            _dummy_tex_buf: dummy_tex_buf,
+            _program_buf: program_buf,
+            const2_buf,
+            err_notifier_buf: NvMapBuffer::empty_placeholder(),
+            ch_fd: OwnedFd(-1),
+            _tsg_fd: OwnedFd(-1),
+            as_fd: OwnedFd(-1),
+            ctrl_fd: OwnedFd(-1),
+            nvmap,
+            dgpu_driver: Some(drv),
+        };
+
+        // Execute 1-time `VOLTA_COMPUTE_A (0xC3C0)` channel initialization via USERD MMIO Doorbell
+        let mut init_pb = PushbufferBuilder::with_capacity(256);
+        let init_seq = ctx.next_report_seq();
+        let total_tpc = (ctx.props.num_gpc * ctx.props.num_tpc_per_gpc).max(1);
+        init_pb.emit_compute_channel_init_volta(
+            ctx.props.compute_class,
+            ctx.props.sm_arch_spa_version,
+            VOLTA_SHARED_MEM_WINDOW_BASE,
+            VOLTA_LOCAL_MEM_WINDOW_BASE,
+            ctx._dummy_tex_buf.gpu_va,
+            0x8000,
+            total_tpc,
+            ctx._dummy_tex_buf.gpu_va,
+            ctx.ctrl_sem_buf.gpu_va,
+            init_seq,
+        );
+        let mut init_pb_buf = ctx.alloc_ctrl_buffer(4096)?;
+        init_pb_buf.buf.write_bytes(0, init_pb.as_bytes());
+        ctx.submit_pushbuffer(&init_pb_buf, init_pb.word_len(), 5000)?;
+
+        let hw_seq = ctx.ctrl_sem_buf.buf.read_volatile_u32(0);
+        if hw_seq != init_seq {
+            return Err(SysError::new(
+                5,
+                "Volta 0xC3C0 compute channel init semaphore mismatch after USERD doorbell",
             ));
         }
 
@@ -910,18 +1037,21 @@ impl TegraGpuContext {
         self.ctrl_sem_buf.buf.read_volatile_u32(0)
     }
 
-    /// Look up the `PROGRAM_REGION` byte offset and optional `c[0x2]` `(gpu_va, size)` for an embedded bare-SASS kernel.
+    /// Look up the `PROGRAM_REGION` byte offset, full GPU VA, and optional `c[0x2]` `(gpu_va, size)` for an embedded bare-SASS kernel.
     pub fn kernel_placement(&self, id: KernelId) -> (u32, u64, Option<(u64, u32)>) {
         let p = self.kernel_offsets[id as usize];
-        let full_prog_va = PROGRAM_REGION_BASE_VA + (p.program_offset as u64);
+        let full_prog_va = self._program_buf.gpu_va + (p.program_offset as u64);
         let c2 = p
             .const2_offset
             .map(|off| (self.const2_buf.gpu_va + (off as u64), p.const2_len));
         (p.program_offset, full_prog_va, c2)
     }
 
-    /// Allocate a write-combining control/pushbuffer/semaphore region in `CTRL_REGION` (`0x01_0000_0000..`).
+    /// Allocate a write-combining / PCIe-coherent control, pushbuffer, or semaphore region.
     pub fn alloc_ctrl_buffer(&mut self, size: usize) -> Result<MappedGpuBuffer, SysError> {
+        if let Some(ref drv) = self.dgpu_driver {
+            return Self::alloc_dgpu_mapped(drv, &self.ctrl_va_pool, size, false);
+        }
         let nvbuf = self.nvmap.alloc_buffer(size, 4096, CpuCachePolicy::WriteCombine)?;
         let (va, step) = self
             .ctrl_va_pool
@@ -945,13 +1075,16 @@ impl TegraGpuContext {
         }
     }
 
-    /// Allocate a unified data/QMD/weights/arena buffer in `DATA_REGION` (`0x0f_0000_0000..`, 64KB big pages).
+    /// Allocate a unified data/QMD/weights/arena buffer (`DATA_REGION` on Tegra or HBM2 `VIDMEM`/Coherent `SYSMEM` on dGPU).
     pub fn alloc_data_buffer(
         &mut self,
         size: usize,
         policy: CpuCachePolicy,
         gpu_l2_cacheable: bool,
     ) -> Result<MappedGpuBuffer, SysError> {
+        if let Some(ref drv) = self.dgpu_driver {
+            return Self::alloc_dgpu_mapped(drv, &self.data_va_pool, size, gpu_l2_cacheable);
+        }
         let big_pg = self.big_page_size;
         let nvbuf = self
             .nvmap
@@ -1036,6 +1169,9 @@ impl TegraGpuContext {
     /// Critical on non-IO-coherent Tegra SoCs (e.g., T210 `GM20B`) so all buffers can enable
     /// `NVGPU_AS_MAP_BUFFER_FLAGS_CACHEABLE` during GPU execution while guaranteeing coherent CPU reads.
     pub fn flush_gpu_l2(&self) -> Result<(), SysError> {
+        if self.dgpu_driver.is_some() {
+            return Ok(());
+        }
         let mut arg = L2FbArgs {
             flags: 0x7, // l2_flush (1) | l2_invalidate (2) | fb_flush (4)
             reserved: 0,
@@ -1053,6 +1189,9 @@ impl TegraGpuContext {
 
     /// Read the hardware channel error notifier page to diagnose any SM/MMU fault immediately.
     pub fn check_channel_error(&self) -> Option<NvgpuErrorNotification> {
+        if self.err_notifier_buf.cpu_ptr().is_null() {
+            return None;
+        }
         self.err_notifier_buf.invalidate_range(0, 16);
         let notif = unsafe {
             core::ptr::read_volatile(
@@ -1066,8 +1205,8 @@ impl TegraGpuContext {
         }
     }
 
-    /// Submit a static Pushbuffer in **1 single GPFIFO kickoff** and wait for hardware completion,
-    /// returning the measured end-to-end GPU execution time in nanoseconds.
+    /// Submit a static Pushbuffer in **1 single GPFIFO kickoff** (or **0-syscall Volta `USERD` MMIO Doorbell**)
+    /// and wait for hardware completion, returning measured end-to-end GPU execution time in nanoseconds.
     pub fn submit_pushbuffer(
         &self,
         pb_buf: &MappedGpuBuffer,
@@ -1076,6 +1215,17 @@ impl TegraGpuContext {
     ) -> Result<u64, SysError> {
         pb_buf.buf.flush_range(0, (word_len as usize) * 4);
         memory_barrier_sy();
+
+        if let Some(ref drv) = self.dgpu_driver {
+            return drv.submit_pushbuffer_doorbell(
+                pb_buf.gpu_va,
+                word_len,
+                self.ctrl_sem_buf.buf.cpu_ptr() as *mut u32,
+                None,
+                self._program_buf.buf.cpu_ptr() as *const u32,
+                timeout_ms,
+            );
+        }
 
         let entry = GpFifoEntry::new(pb_buf.gpu_va, word_len);
         let use_sync_fence = (self.props.flags & NVGPU_GPU_FLAGS_SUPPORT_SYNC_FENCE_FDS) != 0;

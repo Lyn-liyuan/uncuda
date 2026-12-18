@@ -103,13 +103,14 @@ flowchart LR
 
 ---
 
-## 4. 跨代 Jetson 硬件兼容矩阵
+## 4. 跨代 Jetson 与数据中心 dGPU 硬件兼容矩阵
 
-| 特性 | Jetson Nano (`T210`, 实测基准平台) | Jetson TX2 (`T186`) | Jetson Xavier NX / AGX (`T194`) | Jetson Orin Nano / NX / AGX (`T234`) |
+| 特性 | Jetson Nano (`T210`, 实测基准平台) | 数据中心 Tesla V100 (`GV100`, `x86_64` dGPU) | Jetson Xavier NX / AGX (`T194`) | Jetson Orin Nano / NX / AGX (`T234`) |
 |---|---|---|---|---|
-| **GPU 架构 / SM** | Maxwell `GM20B` (`sm_53`) | Pascal `GP10B` (`sm_62`) | Volta `GV11B` (`sm_72`) | Ampere `GA10B` (`sm_87`) |
-| **Compute Class** | `0xB1C0` | `0xC0C0` | `0xC3C0` | `0xC7C0` |
-| **QMD 版本** | QMD v01.07 (32b Program Offset) | QMD v01.07 | QMD v02.01 (64b Program VA) | QMD v03.00 (64b Program VA) |
-| **矩阵加速指令** | `FFMA` / `HFMA2` (内联 PTX) | `FFMA` / `HFMA2` | Volta Tensor Core `mma.sync` | Ampere Tensor Core `mma.sync` |
-| **命令提交机制** | 单次 `SUBMIT_GPFIFO` ioctl | 单次 `SUBMIT_GPFIFO` ioctl | `USERD` + MMIO Doorbell | `USERD` + MMIO Doorbell |
-| **设备节点路径** | `/dev/nvhost-*-gpu` (L4T R32) | `/dev/nvhost-*-gpu` (L4T R32) | 两者皆可 (L4T R32/R35) | `/dev/nvgpu/igpu0/*` (L4T R36) |
+| **GPU 架构 / SM** | Maxwell `GM20B` (`sm_53`) | Volta `GV100` (`sm_70`) | Volta `GV11B` (`sm_72`) | Ampere `GA10B` (`sm_87`) |
+| **宿主 Target** | `aarch64-unknown-linux-musl` (`svc #0` + NEON) | `x86_64-unknown-linux-musl` (`syscall` + AVX2/`F16C`) | `aarch64-unknown-linux-musl` | `aarch64-unknown-linux-musl` |
+| **Compute / GPFIFO Class** | `0xB1C0` / `0xB06F` | `0xC3C0` / `0xC36F` (`+ 0xC361` Usermode) | `0xC3C0` / `0xC36F` | `0xC7C0` / `0xC56F` |
+| **QMD 版本与 `c[0x0]` 偏移** | QMD v01.07 (`+0x140`, PCAS 发射) | **Inline QMD v02.02** (`+0x160`, `0x0318` 内联发射) | QMD v02.02 (`+0x160`) | QMD v03.00 (`+0x160`) |
+| **矩阵加速指令** | `FFMA` / `HFMA2` (内联 PTX) | `HFMA2` / Volta `HMMA` (`sm_70` 裸 SASS) | Volta `HFMA2` / `mma.sync` | Ampere Tensor Core `mma.sync` |
+| **命令提交机制** | 单次 `SUBMIT_GPFIFO` ioctl | **0-syscall `USERD.GPPut` + BAR0 MMIO Doorbell** | `USERD` + MMIO Doorbell | `USERD` + MMIO Doorbell |
+| **设备节点路径** | `/dev/nvmap` + `/dev/nvhost-*-gpu` | `/dev/nvidiactl` + `/dev/nvidia<N>` + `/dev/nvidia-uvm` | `/dev/nvhost-*-gpu` (L4T R32/R35) | `/dev/nvgpu/igpu0/*` (L4T R36) |

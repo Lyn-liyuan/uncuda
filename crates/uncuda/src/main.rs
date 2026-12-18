@@ -1,5 +1,5 @@
 //! `uncuda` (*Un-CUDA your GPU*) — 100% Pure Rust, Zero-CUDA (`libcuda.so`), Zero-TensorRT, Zero-`libc`
-//! Static Bare-SASS GPU Inference Engine (`aarch64-unknown-linux-musl`).
+//! Static Bare-SASS GPU Inference Engine (`aarch64-unknown-linux-musl` & `x86_64-unknown-linux-musl`).
 
 use uncuda::engine::RfDetrCompiledEngine;
 use uncuda::golden::PyTorchGoldenBundle;
@@ -15,9 +15,10 @@ use std::process;
 use std::time::Instant;
 use tegra_media_io::probe_nvdec_nodes;
 use tegra_nvgpu_hal::{
-    BlockDim, CpuCachePolicy, GridDim, NvMapClient, PushbufferBuilder, QmdLaunchDesc,
-    QmdReleaseSemaphore, TegraGpuContext, build_cbank0_sm53, encode_qmd_v01_07,
-    probe_gpu_characteristics,
+    BlockDim, CLASS_VOLTA_COMPUTE_A, CpuCachePolicy, DeviceNodeTopology, GridDim, NvMapClient,
+    PushbufferBuilder, QmdLaunchDesc, QmdReleaseSemaphore, TegraGpuContext,
+    VOLTA_LOCAL_MEM_WINDOW_BASE, VOLTA_SHARED_MEM_WINDOW_BASE, build_cbank0_sm53,
+    build_cbank0_sm70, encode_qmd_v01_07, encode_qmd_v02_02, probe_gpu_characteristics,
 };
 
 fn pod_as_bytes<T: Copy>(val: &T) -> &[u8] {
@@ -79,10 +80,17 @@ fn cmd_probe() -> Result<(), String> {
     let nvmap = NvMapClient::open().map_err(|e| e.to_string())?;
     let heaps = nvmap.available_heaps().unwrap_or(0);
     let nvdec = probe_nvdec_nodes();
-    println!(
-        "  NvMap / Media  : /dev/nvmap heaps=0x{:x} | nvhost-nvdec={} nvhost-vic={} v4l2-m2m={}",
-        heaps, nvdec.has_nvhost_nvdec, nvdec.has_nvhost_vic, nvdec.has_v4l2_m2m_node
-    );
+    if topo == DeviceNodeTopology::NvidiaDgpuRmUvm {
+        println!(
+            "  VRAM / UVM     : HBM2={:.2} GiB (RM + /dev/nvidia-uvm 49-bit UVA + BAR0 USERD MMIO Doorbell)",
+            (ch.on_board_video_memory_size as f64) / (1024.0 * 1024.0 * 1024.0)
+        );
+    } else {
+        println!(
+            "  NvMap / Media  : /dev/nvmap heaps=0x{:x} | nvhost-nvdec={} nvhost-vic={} v4l2-m2m={}",
+            heaps, nvdec.has_nvhost_nvdec, nvdec.has_nvhost_vic, nvdec.has_v4l2_m2m_node
+        );
+    }
 
     let ctx = TegraGpuContext::init().map_err(|e| e.to_string())?;
     println!(
@@ -136,6 +144,7 @@ fn cmd_single() -> Result<(), String> {
     let block = BlockDim::d1(128);
     let grid = GridDim::d1(((n as u32) + 127) / 128);
 
+    let is_volta = ctx.props.compute_class >= CLASS_VOLTA_COMPUTE_A;
     let params = SaxpyFmaParams {
         a_va: buf_a.gpu_va,
         b_va: buf_b.gpu_va,
@@ -143,10 +152,20 @@ fn cmd_single() -> Result<(), String> {
         alpha,
         n: n as u32,
     };
-    let cb0 = build_cbank0_sm53(grid, block, pod_as_bytes(&params));
+    let cb0 = if is_volta {
+        build_cbank0_sm70(
+            grid,
+            block,
+            VOLTA_SHARED_MEM_WINDOW_BASE,
+            VOLTA_LOCAL_MEM_WINDOW_BASE,
+            pod_as_bytes(&params),
+        )
+    } else {
+        build_cbank0_sm53(grid, block, pod_as_bytes(&params))
+    };
     qmd_arena.buf.write_bytes(0x200, &cb0);
 
-    let qmd = encode_qmd_v01_07(&QmdLaunchDesc {
+    let qmd_desc = QmdLaunchDesc {
         program_offset: prog_off,
         program_gpu_va: prog_va,
         grid,
@@ -161,14 +180,24 @@ fn cmd_single() -> Result<(), String> {
             gpu_va: qmd_done_va,
             payload: 0xCAFE_0001,
         }),
-    });
+    };
+    let qmd = if is_volta {
+        encode_qmd_v02_02(&qmd_desc, spec.sm_arch)
+    } else {
+        encode_qmd_v01_07(&qmd_desc)
+    };
     qmd_arena.buf.write_pod(0x000, &qmd);
 
     let done_seq = ctx.next_report_seq();
-    let mut pb = PushbufferBuilder::with_capacity(32);
+    let mut pb = PushbufferBuilder::with_capacity(96);
     pb.emit_invalidate_shader_caches(0x0000_1011);
-    pb.emit_launch_qmd(qmd_arena.gpu_va + 0x000);
-    pb.emit_host_semaphore_acquire(qmd_done_va, 0xCAFE_0001);
+    if is_volta {
+        pb.emit_launch_inline_qmd_v02(qmd_arena.gpu_va + 0x000, &qmd);
+        pb.emit_volta_semaphore_acquire(qmd_done_va, 0xCAFE_0001);
+    } else {
+        pb.emit_launch_qmd(qmd_arena.gpu_va + 0x000);
+        pb.emit_host_semaphore_acquire(qmd_done_va, 0xCAFE_0001);
+    }
     pb.emit_invalidate_shader_caches(0x0000_1015);
     pb.emit_report_semaphore_release(ctx.report_semaphore_va(), done_seq);
 
@@ -237,7 +266,10 @@ fn cmd_single() -> Result<(), String> {
     if max_abs_err > 1e-6 {
         return Err(format!("Single-kernel verification failed: max_abs_err={max_abs_err}"));
     }
-    println!("  Status         : PASS (Direct /dev/nvmap + /dev/nvhost-*-gpu bare-SASS write-back OK, 0 libcuda.so!)");
+    println!(
+        "  Status         : PASS (Direct {} bare-SASS write-back OK, 0 libcuda.so!)",
+        ctx.topology.ctrl_path_str()
+    );
     Ok(())
 }
 
@@ -291,6 +323,7 @@ fn cmd_saxpy() -> Result<(), String> {
     let block = BlockDim::d1(128);
     let grid = GridDim::d1(((n as u32) + 127) / 128);
 
+    let is_volta = ctx.props.compute_class >= CLASS_VOLTA_COMPUTE_A;
     // Stage 1: mid[i] = alpha1 * a[i] + b[i]
     let params1 = SaxpyFmaParams {
         a_va: buf_a.gpu_va,
@@ -299,10 +332,20 @@ fn cmd_saxpy() -> Result<(), String> {
         alpha: alpha1,
         n: n as u32,
     };
-    let cb0_1 = build_cbank0_sm53(grid, block, pod_as_bytes(&params1));
+    let cb0_1 = if is_volta {
+        build_cbank0_sm70(
+            grid,
+            block,
+            VOLTA_SHARED_MEM_WINDOW_BASE,
+            VOLTA_LOCAL_MEM_WINDOW_BASE,
+            pod_as_bytes(&params1),
+        )
+    } else {
+        build_cbank0_sm53(grid, block, pod_as_bytes(&params1))
+    };
     qmd_arena.buf.write_bytes(0x200, &cb0_1);
 
-    let qmd1 = encode_qmd_v01_07(&QmdLaunchDesc {
+    let qmd1_desc = QmdLaunchDesc {
         program_offset: prog_off,
         program_gpu_va: prog_va,
         grid,
@@ -317,7 +360,12 @@ fn cmd_saxpy() -> Result<(), String> {
             gpu_va: sync_sem_va,
             payload: 0x1001,
         }),
-    });
+    };
+    let qmd1 = if is_volta {
+        encode_qmd_v02_02(&qmd1_desc, spec.sm_arch)
+    } else {
+        encode_qmd_v01_07(&qmd1_desc)
+    };
     qmd_arena.buf.write_pod(0x000, &qmd1);
 
     // Stage 2 (chained in same Pushbuffer!): out[i] = alpha2 * mid[i] + a[i]
@@ -328,10 +376,20 @@ fn cmd_saxpy() -> Result<(), String> {
         alpha: alpha2,
         n: n as u32,
     };
-    let cb0_2 = build_cbank0_sm53(grid, block, pod_as_bytes(&params2));
+    let cb0_2 = if is_volta {
+        build_cbank0_sm70(
+            grid,
+            block,
+            VOLTA_SHARED_MEM_WINDOW_BASE,
+            VOLTA_LOCAL_MEM_WINDOW_BASE,
+            pod_as_bytes(&params2),
+        )
+    } else {
+        build_cbank0_sm53(grid, block, pod_as_bytes(&params2))
+    };
     qmd_arena.buf.write_bytes(0x400, &cb0_2);
 
-    let qmd2 = encode_qmd_v01_07(&QmdLaunchDesc {
+    let qmd2_desc = QmdLaunchDesc {
         program_offset: prog_off,
         program_gpu_va: prog_va,
         grid,
@@ -346,18 +404,31 @@ fn cmd_saxpy() -> Result<(), String> {
             gpu_va: sync_sem_va + 4,
             payload: 0x1002,
         }),
-    });
+    };
+    let qmd2 = if is_volta {
+        encode_qmd_v02_02(&qmd2_desc, spec.sm_arch)
+    } else {
+        encode_qmd_v01_07(&qmd2_desc)
+    };
     qmd_arena.buf.write_pod(0x100, &qmd2);
 
     // Build ONE static Pushbuffer executing both kernels back-to-back in silicon
     let done_seq = ctx.next_report_seq();
-    let mut pb = PushbufferBuilder::with_capacity(64);
+    let mut pb = PushbufferBuilder::with_capacity(192);
     pb.emit_invalidate_shader_caches(0x0000_1011);
-    pb.emit_launch_qmd(qmd_arena.gpu_va + 0x000);
-    pb.emit_host_semaphore_acquire(sync_sem_va, 0x1001);
-    pb.emit_invalidate_shader_caches(0x0000_1011);
-    pb.emit_launch_qmd(qmd_arena.gpu_va + 0x100);
-    pb.emit_host_semaphore_acquire(sync_sem_va + 4, 0x1002);
+    if is_volta {
+        pb.emit_launch_inline_qmd_v02(qmd_arena.gpu_va + 0x000, &qmd1);
+        pb.emit_volta_semaphore_acquire(sync_sem_va, 0x1001);
+        pb.emit_invalidate_shader_caches(0x0000_1011);
+        pb.emit_launch_inline_qmd_v02(qmd_arena.gpu_va + 0x100, &qmd2);
+        pb.emit_volta_semaphore_acquire(sync_sem_va + 4, 0x1002);
+    } else {
+        pb.emit_launch_qmd(qmd_arena.gpu_va + 0x000);
+        pb.emit_host_semaphore_acquire(sync_sem_va, 0x1001);
+        pb.emit_invalidate_shader_caches(0x0000_1011);
+        pb.emit_launch_qmd(qmd_arena.gpu_va + 0x100);
+        pb.emit_host_semaphore_acquire(sync_sem_va + 4, 0x1002);
+    }
     // Flush dirty GPU L2 write-back lines to physical DRAM (bit 2 = FlushData = 0x0004)
     // before signaling completion to the non-IO-coherent Cortex-A57 CPU.
     pb.emit_invalidate_shader_caches(0x0000_1015);
