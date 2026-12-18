@@ -7,8 +7,10 @@
 **100% 纯 Rust · 裸 SASS 硬件机器码 · Linux 内核 `ioctl` / `GPFIFO` / `QMD` 硬件直驱**  
 *零 `libcuda.so` · 零 `cuBLAS` · 零 `cuDNN` · 零 `TensorRT` · 零动态 `libc`*
 
+[![Release: v0.2.0](https://img.shields.io/badge/Release-v0.2.0-success.svg)](https://github.com/Lyn-liyuan/uncuda/releases)
 [![License: Apache-2.0](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](LICENSE)
 [![Language: 100% Rust](https://img.shields.io/badge/Rust-100%25_%23!%5Bno__std%5D_%2B_musl-orange.svg)](Cargo.toml)
+[![Architectures: Tegra SoC & Discrete dGPU](https://img.shields.io/badge/NVIDIA_Silicon-Jetson_Tegra_(sm__53)_%7C_Tesla_V100_dGPU_(sm__70)-76b900.svg)](#已实机打通的两大类-nvidia-硬件设备架构)
 [![CUDA Runtime: 0 Bytes](https://img.shields.io/badge/Userspace_CUDA-0_Bytes-brightgreen.svg)](#实机五栈硬核对比uncuda-vs-官方-nvidia-cuda--tensorrt)
 [![Binary Size: 864 KiB – 1.0 MiB](https://img.shields.io/badge/Static_ELF-864_KiB_(ARM64)_%7C_1.0_MiB_(x86__64)-blueviolet.svg)](#快速上手)
 
@@ -26,16 +28,26 @@
   <table>
     <tr>
       <td align="center">
-        <img src="assets/rfdetr_gm20b_detected.jpg" alt="Uncuda 零 CUDA RF-DETR 实机检测效果图 (GM20B)" width="420" /><br/>
-        <sub><b>目标检测 (<code>RF-DETR Nano/Small/Medium</code>)</b><br/><code>PERSON 95.1%</code> (IoU=0.9998), <code>SKIS 80.8%</code> (IoU=0.9998)</sub>
+        <img src="assets/rfdetr_gm20b_detected.jpg" alt="Uncuda 零 CUDA RF-DETR 实机检测效果图 (Jetson Nano GM20B)" width="420" /><br/>
+        <sub><b>嵌入式 Tegra SoC (<code>Jetson Nano GM20B sm_53</code>) — 目标检测</b><br/><code>RF-DETR Nano/Small/Medium</code> · <code>PERSON 95.1%</code> (IoU=0.9998), <code>SKIS 80.8%</code></sub>
       </td>
       <td align="center">
-        <img src="assets/rfdetr_seg_gm20b_segmented.jpg" alt="Uncuda 零 CUDA RF-DETR-Seg 实机实例分割效果图 (GM20B)" width="420" /><br/>
-        <sub><b>实例分割 (<code>RF-DETR-Seg Nano/Small/Medium</code>)</b><br/><code>PERSON 95.5%</code> (MaskIoU=0.9996), <code>SKIS 84.2%</code> (MaskIoU=0.9964)</sub>
+        <img src="assets/rfdetr_seg_gm20b_segmented.jpg" alt="Uncuda 零 CUDA RF-DETR-Seg 实机实例分割效果图 (Jetson Nano GM20B)" width="420" /><br/>
+        <sub><b>嵌入式 Tegra SoC (<code>Jetson Nano GM20B sm_53</code>) — 实例分割</b><br/><code>RF-DETR-Seg Nano/Small/Medium</code> · <code>PERSON 95.5%</code> (MaskIoU=0.9996)</sub>
+      </td>
+    </tr>
+    <tr>
+      <td align="center">
+        <img src="assets/rfdetr_large_v100_detected.jpg" alt="Uncuda 零 CUDA RF-DETR-Large 实机检测效果图 (Tesla V100 GV100)" width="420" /><br/>
+        <sub><b>数据中心独立显卡 (<code>Tesla V100 GV100 sm_70</code>) — <code>RF-DETR-Large</code> (<code>704²</code>)</b><br/><code>16.68 ms</code> (<b><code>59.94 FPS</code></b>，比 CUDA 12.1 快 <code>1.23×</code>) · <code>PERSON 94.7%</code> (IoU=0.9994)</sub>
+      </td>
+      <td align="center">
+        <img src="assets/rfdetr_seg_large_v100_segmented.jpg" alt="Uncuda 零 CUDA RF-DETR-Seg-Large 实机实例分割效果图 (Tesla V100 GV100)" width="420" /><br/>
+        <sub><b>数据中心独立显卡 (<code>Tesla V100 GV100 sm_70</code>) — <code>RF-DETR-Seg-Large</code> (<code>504²</code>)</b><br/><code>17.10 ms</code> (<b><code>58.49 FPS</code></b>，<code>126×126</code> 掩码) · <code>PERSON 95.1%</code> (MaskIoU=0.9994, <code>99.994%</code> px)</sub>
       </td>
     </tr>
   </table>
-  <p><em>NVIDIA Jetson Nano (<code>GM20B sm_53</code>, 4 GiB) 真机在 <code>env -i ./uncuda detect / segment</code> 零动态库环境下实测产出的检测与像素级实例分割结果。</em></p>
+  <p><em>两大类 NVIDIA 硬件架构（嵌入式 Tegra <code>GM20B sm_53</code> 与数据中心独立显卡 <code>Tesla V100 GV100 sm_70</code>）在 <code>env -i ./uncuda detect / segment</code> 零动态库环境下实机产出的检测与像素级实例分割渲染图。</em></p>
 </div>
 
 ```text
@@ -56,6 +68,21 @@ $ env -i ./uncuda detect --weights rf-detr-nano.rfdw --image input.ppm --out det
   Top-1  skis       (cls=35) | query GPU=1   Ref=1   | score GPU=0.807915 Ref=0.807536 (|d|=3.79e-4) | max_px_err=0.008px | IoU=0.999777
   Golden Verdict : PASS (Layer-by-layer & End-to-End detections match official PyTorch FP32!)
 ```
+
+---
+
+## 已实机打通的两大类 NVIDIA 硬件设备架构
+
+`Uncuda` 在启动期自动探测 Linux 内核暴露的 GPU 设备节点拓扑（`DeviceNodeTopology`），以同一套 100% 纯 Rust 零 `libcuda.so` / 零 `libc` 代码库原生直驱 **两大类截然不同的 NVIDIA 硬件设备体系**：
+
+| 技术维度 | **第一类：嵌入式 Tegra 统一内存 SoC**<br>*(实机验证：`Jetson Nano 4 GiB`, `GM20B sm_53`)* | **第二类：数据中心 PCIe / NVLink 独立显卡 dGPU**<br>*(实机验证：`DGX Tesla V100-16GB`, `GV100 sm_70`)* |
+|---|---|---|
+| **纯静态产物与宿主 ABI** | **`864 KiB`** `aarch64-unknown-linux-musl`<br>原生 `svc #0` 系统调用 + ARMv8 NEON `fcvtn`（**`0`** `.so`） | **`1,002 KiB`** `x86_64-unknown-linux-musl`<br>原生 `syscall` + `mfence` + AVX2/`F16C` `vcvtps2ph`（**`0`** `.so`） |
+| **直通内核设备节点** | `/dev/nvmap` + `/dev/nvhost-{ctrl,as,tsg,}-gpu`<br>*(自动兼容 L4T R36 `/dev/nvgpu/igpu0/*`)* | `/dev/nvidiactl` + `/dev/nvidia<N>` (`nvidia.ko` RM)<br>+ `/dev/nvidia-uvm` (`nvidia-uvm.ko`) |
+| **物理显存与虚拟地址空间** | 共享 LPDDR4 统一内存 + 40-bit SMMU<br>常驻 `nvmap` 总内存仅 **`64.08 ~ 113.58 MiB`** | `900 GB/s` HBM2 `VIDMEM` (BAR1 直映) + 49-bit Volta GMMU UVA<br>常驻显存 **`90.00 ~ 154.00 MiB`** · 主机 `VmRSS` 仅 **`9.86 ~ 9.91 MiB`** |
+| **计算引擎类与 QMD 协议** | `MAXWELL_COMPUTE_B (0xB1C0)` + `0xB06F` GPFIFO<br>**`QMD v01.07`** (`c[0x0]+0x140`) + `PCAS` 发射 | `VOLTA_COMPUTE_A (0xC3C0)` + `0xC36F` GPFIFO<br>**内联 `QMD v02.02`** (`c[0x0]+0x160`, 全核函数 `0 B` 栈帧) |
+| **稳态每帧提交开销** | **每帧 1 次内核 `ioctl`** (`SUBMIT_GPFIFO`) | **每帧 0 次系统调用** (`USERD.GPPut` + `0xC361` BAR0 MMIO 门铃直写) |
+| **实机模型矩阵与对比表现** | **6 档模型**：`RF-DETR Nano..Medium` & `Seg-Nano..Seg-Medium`<br>比官方 CUDA / TensorRT 8.2 **快 `1.26×~1.29×`**，省内存 **`15×~21×`** | **全系列 8 档模型**：`RF-DETR Nano..Large` & `Seg-Nano..Seg-Large`<br>**`58.5 ~ 110.2 FPS`**，比 CUDA 12.1 **快 `1.08×~1.23×`**，`VmRSS` 省 **`211×`** |
 
 ---
 
@@ -129,29 +156,31 @@ $ env -i ./uncuda detect --weights rf-detr-nano.rfdw --image input.ppm --out det
 
 ```mermaid
 flowchart LR
-    subgraph RUST["1. 构建期：纯 Rust -> 剥离裸 SASS"]
-        K["#![no_std] Rust + 内联 PTX 6.5<br/>(crates/rfdetr-kernels)"] --> PTX["rustc --target nvptx64-nvidia-cuda<br/>+ ptxas -O3"]
-        PTX --> ELF["纯 Rust Cubin ELF 剥离器<br/>(运行期 0 CUDA SDK 依赖)"]
-        ELF --> BLOB["include_bytes!() 18 个裸 .sass + c[0x2]<br/>(运行期 0 CUDA SDK 依赖)"]
+    subgraph RUST["1. 构建期：纯 Rust -> 双架构剥离裸 SASS"]
+        K["#![no_std] Rust + 内联 PTX 6.5<br/>(crates/rfdetr-kernels)"] --> PTX["rustc --target nvptx64-nvidia-cuda<br/>+ ptxas -O3 (sm_53 & sm_70)"]
+        PTX --> ELF["纯 Rust Cubin ELF64 剥离器<br/>(运行期 0 CUDA SDK 依赖)"]
+        ELF --> BLOB["include_bytes!() 18 个裸 .sass + c[0x2]<br/>(全部 18 个核函数 0 B 栈帧)"]
     end
 
-    subgraph HAL["2. 启动期：零 libc 内核直通 (svc #0)"]
-        BLOB --> NVMAP["/dev/nvmap 统一物理内存<br/>(总计 64.08 MiB：权重 + Arena + QMD)"]
-        W[".rfdw 扁平权重"] -- "NEON fcvtn 流式融合打包<br/>102.4 -> 52.1 MiB" --> NVMAP
-        NVMAP --> SMMU["/dev/nvhost-as-gpu 40-bit SMMU<br/>代码段 0x0e_0000_0000 | 数据段 0x0f_0000_0000"]
-        SMMU --> PB["158 个静态 QMD v01.07 描述符<br/>+ 单条链式 GPFIFO Pushbuffer (6.33 KiB)"]
+    subgraph HAL["2. 启动期：双硬件架构零 libc 内核直通"]
+        BLOB --> TEGRA["架构一：嵌入式 Tegra (svc #0)<br/>/dev/nvmap + 40-bit SMMU<br/>QMD v01.07 + PCAS 静态 Pushbuffer"]
+        BLOB --> DGPU["架构二：独立显卡 dGPU (syscall)<br/>/dev/nvidiactl RM + /dev/nvidia-uvm 49-bit UVA<br/>BAR1 HBM2 + 内联 QMD v02.02 Pushbuffer"]
+        W[".rfdw v2 扁平权重"] -- "NEON fcvtn / AVX2 F16C<br/>流式 QKV 融合 + f16 Tile 打包" --> TEGRA
+        W --> DGPU
     end
 
-    subgraph EXEC["3. 稳态单帧：1 次 ioctl，CPU 零介入"]
-        IMG["统一内存 RGB / NV12 图像"] --> KICK["单次 SUBMIT_GPFIFO ioctl"]
-        KICK --> CHAIN["QMD #0 -> 硬件 RELEASE0 -> PFIFO ACQUIRE -> ... -> QMD #157"]
-        CHAIN --> OUT["零拷贝 TopKOutputPage<br/>Rust 宿主直读检测框"]
+    subgraph EXEC["3. 稳态单帧：全程 CPU 零层间介入"]
+        TEGRA --> KICK1["Tegra：单次 SUBMIT_GPFIFO ioctl"]
+        DGPU --> KICK2["Volta dGPU：0 系统调用 USERD + BAR0 门铃"]
+        KICK1 --> CHAIN["158~231 个硬件链式 QMD<br/>QMD.RELEASE0 -> PFIFO SEMAPHORE_ACQUIRE"]
+        KICK2 --> CHAIN
+        CHAIN --> OUT["零拷贝 TopKOutputPage + 实例掩码<br/>Rust 宿主直读结构体"]
     end
 ```
 
-1. **零 `libc` 原生 ARM64 `svc #0` 内核直通 & 单条静态 `GPFIFO` Pushbuffer**：
-   - [`crates/tegra-nvgpu-hal`](crates/tegra-nvgpu-hal) 不链接任何用户态 C 库或 `libcuda.so`，直接通过 ARM64 内联汇编 `svc #0` 操控 `/dev/nvmap` 与 `/dev/nvhost-*-gpu`（自动兼容 L4T R36 `/dev/nvgpu/igpu0/*`）。
-   - 全网 **158 个算子**在初始化期一次性固化为 `6.33 KiB` 静态命令流；层间依赖通过 GPU 硬件 `QMD RELEASE0` 信号量写回 + 前端命令处理器 `PFIFO SEMAPHORE_ACQUIRE` 在硅片内部闭环衔接——**单帧仅需 1 次 `SUBMIT_GPFIFO` 系统调用，全程 CPU 零调度介入**。
+1. **双硬件架构零 `libc` 原生内核直通 & 单条静态 `GPFIFO` Pushbuffer**：
+   - [`crates/tegra-nvgpu-hal`](crates/tegra-nvgpu-hal) 不链接任何用户态 C 库或 `libcuda.so`：在 **嵌入式 Tegra** 上通过 ARM64 `svc #0` 直驱 `/dev/nvmap` 与 `/dev/nvhost-*-gpu`（自动兼容 L4T R36 `/dev/nvgpu/igpu0/*`），以 **单次 `SUBMIT_GPFIFO` 系统调用/帧** 驱动 40-bit SMMU 与 `QMD v01.07`；在 **数据中心独立显卡 (`Tesla V100`)** 上通过 x86_64 `syscall` 直驱 `/dev/nvidiactl` RM 与 `/dev/nvidia-uvm` 49-bit UVA（[`dgpu_rm_uvm.rs`](crates/tegra-nvgpu-hal/src/dgpu_rm_uvm.rs)），将裸 SASS、权重与激活 Arena 驻留于 BAR1 直映的 `900 GB/s` HBM2 `VIDMEM`，通过 `VOLTA_COMPUTE_A (0xC3C0)` 内联 `QMD v02.02` 与 `USERD.GPPut` + `0xC361` BAR0 MMIO 门铃实现 **稳态每帧 0 次系统调用**！
+   - 全网 **158 ~ 231 个算子**在初始化期一次性固化进单条静态命令流；层间依赖通过 GPU 硬件 `QMD RELEASE0` 信号量写回 + 前端命令处理器 `PFIFO SEMAPHORE_ACQUIRE` 在硅片内部闭环衔接——**全程 CPU 零层间调度介入**。
 2. **手写裸 SASS 双缓冲 `HFMA2` (`fma.rn.f16x2`) + `K_SEG=64` 分段主 FP32 累加器**：
    - `GM20B (sm_53)` 无 Tensor Core，`cuBLAS` FP32 SGEMM 卡在 `235.9 GFLOPS` 物理上限（`258.37 ms`），而 TensorRT 8.2 在 `sm_53` 上对 ViT 三维 `MatMul` 几乎全回退至 FP32（`264.82 ms`）。
    - [`crates/rfdetr-kernels`](crates/rfdetr-kernels) 中的 `64×64×16` 双缓冲 `HFMA2` 核函数通过 `LDG.128` 向量化加载预排 `f16` 权重 Tile，激活 `GM20B` `471.86 GFLOPS` 双倍配对半精度算力（每 SMM **5 个并发 CTA / 640 线程**，`0` `PRMT` 重排、`0` 栈溢出），并每 4 个 Tile（`K_SEG=64`）冲刷累加至 **32 个 IEEE-754 主 `FP32` 寄存器**，配合全精度 `FP32` LayerNorm / Online Softmax / 检测头，实现速度反超与 `IoU > 0.9997` 精度兼得。

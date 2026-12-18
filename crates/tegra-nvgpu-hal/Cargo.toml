@@ -3,7 +3,7 @@ name = "tegra-nvgpu-hal"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-description = "Zero-libc pure Rust Tegra /dev/nvmap + /dev/nvgpu direct ioctl, SMMU, QMD, and static Pushbuffer HAL"
+description = "Zero-libc pure-Rust Linux GPU HAL for Embedded Tegra (/dev/nvmap + /dev/nvgpu, QMD v01.07) and Discrete dGPU (/dev/nvidiactl RM + /dev/nvidia-uvm, Volta QMD v02.02, USERD doorbell)"
 
 [lib]
 path = "src/lib.rs"

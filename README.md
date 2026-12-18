@@ -7,8 +7,10 @@
 **100% Pure Rust · Bare SASS Machine Code · Direct Linux Kernel `ioctl` / `GPFIFO` / `QMD`**  
 *Zero `libcuda.so` · Zero `cuBLAS` · Zero `cuDNN` · Zero `TensorRT` · Zero `libc`*
 
+[![Release: v0.2.0](https://img.shields.io/badge/Release-v0.2.0-success.svg)](https://github.com/Lyn-liyuan/uncuda/releases)
 [![License: Apache-2.0](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](LICENSE)
 [![Language: 100% Rust](https://img.shields.io/badge/Rust-100%25_%23!%5Bno__std%5D_%2B_musl-orange.svg)](Cargo.toml)
+[![Architectures: Tegra SoC & Discrete dGPU](https://img.shields.io/badge/NVIDIA_Silicon-Jetson_Tegra_(sm__53)_%7C_Tesla_V100_dGPU_(sm__70)-76b900.svg)](#two-silicon-verified-nvidia-hardware-architectures)
 [![CUDA Runtime: 0 Bytes](https://img.shields.io/badge/Userspace_CUDA-0_Bytes-brightgreen.svg)](#benchmark-showdown-uncuda-vs-official-nvidia-cuda--tensorrt)
 [![Binary Size: 864 KiB – 1.0 MiB](https://img.shields.io/badge/Static_ELF-864_KiB_(ARM64)_%7C_1.0_MiB_(x86__64)-blueviolet.svg)](#quick-start)
 
@@ -26,16 +28,26 @@ What happens when you rip out the entire **1.2–2.0 GB** userspace NVIDIA CUDA 
   <table>
     <tr>
       <td align="center">
-        <img src="assets/rfdetr_gm20b_detected.jpg" alt="Uncuda Zero-CUDA RF-DETR Detection on NVIDIA GM20B" width="420" /><br/>
-        <sub><b>Object Detection (<code>RF-DETR Nano/Small/Medium</code>)</b><br/><code>PERSON 95.1%</code> (IoU=0.9998), <code>SKIS 80.8%</code> (IoU=0.9998)</sub>
+        <img src="assets/rfdetr_gm20b_detected.jpg" alt="Uncuda Zero-CUDA RF-DETR Detection on Jetson Nano GM20B" width="420" /><br/>
+        <sub><b>Embedded Tegra SoC (<code>Jetson Nano GM20B sm_53</code>) — Detection</b><br/><code>RF-DETR Nano/Small/Medium</code> · <code>PERSON 95.1%</code> (IoU=0.9998), <code>SKIS 80.8%</code></sub>
       </td>
       <td align="center">
-        <img src="assets/rfdetr_seg_gm20b_segmented.jpg" alt="Uncuda Zero-CUDA RF-DETR-Seg Instance Segmentation on NVIDIA GM20B" width="420" /><br/>
-        <sub><b>Instance Segmentation (<code>RF-DETR-Seg Nano/Small/Medium</code>)</b><br/><code>PERSON 95.5%</code> (MaskIoU=0.9996), <code>SKIS 84.2%</code> (MaskIoU=0.9964)</sub>
+        <img src="assets/rfdetr_seg_gm20b_segmented.jpg" alt="Uncuda Zero-CUDA RF-DETR-Seg Instance Segmentation on Jetson Nano GM20B" width="420" /><br/>
+        <sub><b>Embedded Tegra SoC (<code>Jetson Nano GM20B sm_53</code>) — Instance Seg</b><br/><code>RF-DETR-Seg Nano/Small/Medium</code> · <code>PERSON 95.5%</code> (MaskIoU=0.9996)</sub>
+      </td>
+    </tr>
+    <tr>
+      <td align="center">
+        <img src="assets/rfdetr_large_v100_detected.jpg" alt="Uncuda Zero-CUDA RF-DETR-Large Detection on Tesla V100 GV100" width="420" /><br/>
+        <sub><b>Datacenter Discrete dGPU (<code>Tesla V100 GV100 sm_70</code>) — <code>RF-DETR-Large</code> (<code>704²</code>)</b><br/><code>16.68 ms</code> (<b><code>59.94 FPS</code></b>, <code>1.23×</code> vs CUDA 12.1) · <code>PERSON 94.7%</code> (IoU=0.9994)</sub>
+      </td>
+      <td align="center">
+        <img src="assets/rfdetr_seg_large_v100_segmented.jpg" alt="Uncuda Zero-CUDA RF-DETR-Seg-Large Instance Segmentation on Tesla V100 GV100" width="420" /><br/>
+        <sub><b>Datacenter Discrete dGPU (<code>Tesla V100 GV100 sm_70</code>) — <code>RF-DETR-Seg-Large</code> (<code>504²</code>)</b><br/><code>17.10 ms</code> (<b><code>58.49 FPS</code></b>, <code>126×126</code> mask) · <code>PERSON 95.1%</code> (MaskIoU=0.9994, <code>99.994%</code> px)</sub>
       </td>
     </tr>
   </table>
-  <p><em>Actual outputs produced on NVIDIA Jetson Nano (<code>GM20B sm_53</code>, 4 GiB) under <code>env -i ./uncuda detect / segment</code> with <strong>zero dynamic libraries</strong> loaded.</em></p>
+  <p><em>Actual zero-CUDA silicon outputs produced across both supported NVIDIA hardware classes — Embedded Tegra (<code>GM20B sm_53</code>) and Datacenter Discrete dGPU (<code>Tesla V100 GV100 sm_70</code>) — under <code>env -i ./uncuda detect / segment</code> with <strong>zero dynamic libraries</strong> loaded.</em></p>
 </div>
 
 ```text
@@ -56,6 +68,21 @@ $ env -i ./uncuda detect --weights rf-detr-nano.rfdw --image input.ppm --out det
   Top-1  skis       (cls=35) | query GPU=1   Ref=1   | score GPU=0.807915 Ref=0.807536 (|d|=3.79e-4) | max_px_err=0.008px | IoU=0.999777
   Golden Verdict : PASS (Layer-by-layer & End-to-End detections match official PyTorch FP32!)
 ```
+
+---
+
+## Two Silicon-Verified NVIDIA Hardware Architectures
+
+`Uncuda` automatically detects the active Linux kernel GPU UAPI at runtime (`DeviceNodeTopology`) and drives **two fundamentally different NVIDIA hardware architectures** from a single pure-Rust codebase with **0 bytes of userspace CUDA or `libc`**:
+
+| Dimension | **Class 1: Embedded Tegra Unified-SoC**<br>*(Verified on `Jetson Nano 4 GiB`, `GM20B sm_53`)* | **Class 2: Datacenter Discrete PCIe / NVLink dGPU**<br>*(Verified on `DGX Tesla V100-16GB`, `GV100 sm_70`)* |
+|---|---|---|
+| **Static Binary & Host ABI** | **`864 KiB`** `aarch64-unknown-linux-musl`<br>Raw `svc #0` syscalls + ARMv8 NEON `fcvtn` (`0` `.so`) | **`1,002 KiB`** `x86_64-unknown-linux-musl`<br>Raw `syscall` + `mfence` + AVX2/`F16C` `vcvtps2ph` (`0` `.so`) |
+| **Linux Kernel Device Nodes** | `/dev/nvmap` + `/dev/nvhost-{ctrl,as,tsg,}-gpu`<br>*(Auto-detects L4T R36 `/dev/nvgpu/igpu0/*`)* | `/dev/nvidiactl` + `/dev/nvidia<N>` (`nvidia.ko` RM)<br>+ `/dev/nvidia-uvm` (`nvidia-uvm.ko`) |
+| **Physical Memory & GPU VA** | Unified LPDDR4 DRAM + 40-bit SMMU<br>**`64.08–113.58 MiB`** total live `nvmap` RAM | 900 GB/s HBM2 `VIDMEM` via BAR1 + 49-bit Volta GMMU UVA<br>**`90.00–154.00 MiB`** RM+UVM · **`9.86–9.91 MiB`** Host `VmRSS` |
+| **Compute Class & QMD Format** | `MAXWELL_COMPUTE_B (0xB1C0)` + `0xB06F` GPFIFO<br>**`QMD v01.07`** (`c[0x0]+0x140`) via `PCAS` | `VOLTA_COMPUTE_A (0xC3C0)` + `0xC36F` GPFIFO<br>**Inline `QMD v02.02`** (`c[0x0]+0x160`, `0 B` CRS stack) |
+| **Per-Frame Kickoff Overhead** | **1 kernel `ioctl` / frame** (`SUBMIT_GPFIFO`) | **0 syscalls / frame** (`USERD.GPPut` + `0xC361` BAR0 MMIO Doorbell) |
+| **Verified Model Zoo & Speed** | **6 models**: `RF-DETR Nano..Medium` & `Seg-Nano..Seg-Medium`<br>**`1.26×–1.29×` faster** & **`15×–21×` less RAM** than CUDA/TRT 8.2 | **All 8 models**: `RF-DETR Nano..Large` & `Seg-Nano..Seg-Large`<br>**`58.5–110.2 FPS`**, **`1.08×–1.23×` faster** & **`211×` less `VmRSS`** than CUDA 12.1 |
 
 ---
 
@@ -141,30 +168,32 @@ Executed inside a `/raid`-isolated NVIDIA Docker container (`x86_64-unknown-linu
 
 ```mermaid
 flowchart LR
-    subgraph RUST["1. Build-Time: Pure Rust -> Bare SASS"]
-        K["#![no_std] Rust + Inline PTX 6.5<br/>(crates/rfdetr-kernels)"] --> PTX["rustc --target nvptx64-nvidia-cuda<br/>+ ptxas -O3"]
-        PTX --> ELF["Pure-Rust Cubin ELF Stripper<br/>(0 objcopy / 0 CUDA SDK at runtime)"]
-        ELF --> BLOB["include_bytes!() 18 Bare .sass + c[0x2]<br/>(Zero runtime CUDA SDK)"]
+    subgraph RUST["1. Build-Time: Pure Rust -> Stripped Bare SASS"]
+        K["#![no_std] Rust + Inline PTX 6.5<br/>(crates/rfdetr-kernels)"] --> PTX["rustc --target nvptx64-nvidia-cuda<br/>+ ptxas -O3 (sm_53 & sm_70)"]
+        PTX --> ELF["Pure-Rust Cubin ELF64 Stripper<br/>(0 objcopy / 0 runtime CUDA SDK)"]
+        ELF --> BLOB["include_bytes!() 18 Bare .sass + c[0x2]<br/>(0 B stack frame across all 18 kernels)"]
     end
 
-    subgraph HAL["2. Init-Time: Zero-libc Kernel UAPI (svc #0)"]
-        BLOB --> NVMAP["/dev/nvmap Unified Physical DRAM<br/>(64.08 MiB total: Weights + Arena + QMD)"]
-        W[".rfdw Flat Weights"] -- "NEON fcvtn stream-pack<br/>102.4 -> 52.1 MiB" --> NVMAP
-        NVMAP --> SMMU["/dev/nvhost-as-gpu 40-bit SMMU<br/>Prog 0x0e_0000_0000 | Data 0x0f_0000_0000"]
-        SMMU --> PB["158 Static QMD v01.07 Descriptors<br/>+ 1 Chained GPFIFO Pushbuffer (6.33 KiB)"]
+    subgraph HAL["2. Init-Time: Dual-Architecture Zero-libc Kernel UAPI"]
+        BLOB --> TEGRA["Class 1: Tegra SoC (svc #0)<br/>/dev/nvmap + 40-bit SMMU<br/>QMD v01.07 + PCAS Pushbuffer"]
+        BLOB --> DGPU["Class 2: Discrete dGPU (syscall)<br/>/dev/nvidiactl RM + /dev/nvidia-uvm 49-bit UVA<br/>BAR1 HBM2 + Inline QMD v02.02 Pushbuffer"]
+        W[".rfdw v2 Flat Weights"] -- "NEON fcvtn / AVX2 F16C<br/>Stream QKV Fuse + f16 Tile Pack" --> TEGRA
+        W --> DGPU
     end
 
-    subgraph EXEC["3. Steady-State Frame: 1 Syscall, 0 CPU Intervention"]
-        IMG["RGB / NV12 Frame in Unified RAM"] --> KICK["1x SUBMIT_GPFIFO ioctl"]
-        KICK --> CHAIN["QMD #0 -> HW RELEASE0 -> PFIFO ACQUIRE -> ... -> QMD #157"]
-        CHAIN --> OUT["Zero-Copy TopKOutputPage<br/>Direct Rust Struct Read"]
+    subgraph EXEC["3. Steady-State Frame: 0 CPU Layer Intervention"]
+        TEGRA --> KICK1["Tegra: 1x SUBMIT_GPFIFO ioctl"]
+        DGPU --> KICK2["Volta dGPU: 0-Syscall USERD + BAR0 Doorbell"]
+        KICK1 --> CHAIN["158–231 Hardware-Chained QMDs<br/>QMD.RELEASE0 -> PFIFO SEMAPHORE_ACQUIRE"]
+        KICK2 --> CHAIN
+        CHAIN --> OUT["Zero-Copy TopKOutputPage + Masks<br/>Direct Rust Struct Read"]
     end
 ```
 
-### 1. Zero-`libc` Direct Kernel UAPI (`svc #0` -> `/dev/nvmap` + `/dev/nvgpu`)
-Instead of linking `libcuda.so`, `libcudart.so`, or even `libc`, [`crates/tegra-nvgpu-hal`](crates/tegra-nvgpu-hal) issues raw ARM64 `svc #0` Linux syscalls (`openat`, `ioctl`, `mmap`, `ppoll`) directly against NVIDIA's open kernel device nodes (`/dev/nvmap`, `/dev/nvhost-ctrl-gpu`, `/dev/nvhost-as-gpu`, `/dev/nvhost-tsg-gpu`, `/dev/nvhost-gpu`, with automatic topology detection for L4T R36 `/dev/nvgpu/igpu0/*`):
-- **Unified 40-bit SMMU Virtual Address Space**: Maps stripped SASS instructions (`0x0e_0000_0000`), `c[0x0]` constant banks, `QMD v01.07` launch descriptors, packed weights, and the activation arena (`0x0f_0000_0000`) once at startup.
-- **Single-Kickoff Static Pushbuffer**: All **158** operator launches across RF-DETR are pre-encoded into a **6.33 KiB** `GPFIFO` command stream. Inter-layer dependencies are enforced inside the GPU front-end command processor via hardware `QMD RELEASE0` write-backs paired with `PFIFO SEMAPHORE_ACQUIRE` and `INVALIDATE_SHADER_CACHES` methods — **zero CPU thread wakeups and zero userspace driver overhead between layers**.
+### 1. Dual-Architecture Zero-`libc` Direct Kernel UAPI (Embedded Tegra & Discrete dGPU)
+Instead of linking `libcuda.so`, `libcudart.so`, or even `libc`, [`crates/tegra-nvgpu-hal`](crates/tegra-nvgpu-hal) issues raw Linux syscalls (`svc #0` on ARM64, `syscall` on x86_64) directly against whichever NVIDIA kernel driver topology is present on the host:
+- **Class 1 — Embedded Tegra (`/dev/nvmap` + `/dev/nvhost-*-gpu` / `/dev/nvgpu/igpu0/*`)**: Maps stripped `sm_53` SASS instructions (`0x0e_0000_0000`), `c[0x0]+0x140` constant banks, `QMD v01.07` descriptors, packed weights, and the activation arena (`0x0f_0000_0000`) into a unified 40-bit SMMU address space, executing all **158–231** operators in **1 `SUBMIT_GPFIFO` syscall per frame**.
+- **Class 2 — Discrete PCIe/NVLink dGPU (`/dev/nvidiactl` RM + `/dev/nvidia-uvm`, [`dgpu_rm_uvm.rs`](crates/tegra-nvgpu-hal/src/dgpu_rm_uvm.rs))**: Allocates a 49-bit Volta GMMU UVA space (`0x02_0000_0000`, `cpu_ptr == gpu_va`), places stripped `sm_70` SASS, packed weights, and activation arenas directly inside BAR1-mapped `900 GB/s` HBM2 `VIDMEM` (with automatic coherent `SYSMEM` spill fallback), streams **67-word inline `QMD v02.02`** (`c[0x0]+0x160`, `CRS = 0 B`) descriptors through `VOLTA_COMPUTE_A (0xC3C0)`, and submits frames in **0 kernel syscalls** by updating `USERD.GPPut` (`+0x8c`) and ringing the `VOLTA_USERMODE_A (0xC361)` BAR0 MMIO Doorbell (`+0x90`).
 
 ### 2. Why Uncuda Beats `cuBLAS` and `TensorRT 8.2` on `GM20B (sm_53)`
 - **Breaking the FP32 Ceiling**: Maxwell `GM20B` has no Tensor Cores (`sm_70+`). `cuBLAS` FP32 (`maxwell_sgemm_128x64`) is hard-capped by the single-precision FMA pipe at **`235.93 GFLOPS`** (`258.37 ms`). Meanwhile, TensorRT 8.2's tactic profiler on `sm_53` lacks fused paired-FP16 tactics for 3D ViT `MatMul` nodes and avoids `FP32 <-> FP16` reformat penalties by keeping a `204.9 MiB` mostly-FP32 engine (`264.82 ms`).
@@ -184,7 +213,7 @@ Instead of linking `libcuda.so`, `libcudart.so`, or even `libc`, [`crates/tegra-
 uncuda/
 ├── .cargo/config.toml          # Zero-C-toolchain rust-lld static aarch64 & x86_64 musl config
 ├── LICENSE                     # Apache License 2.0
-├── assets/                     # Real-silicon GM20B detection & instance segmentation showcase
+├── assets/                     # Real-silicon Tegra GM20B & Tesla V100 GV100 detection / segmentation showcase
 ├── docs/
 │   ├── ARCHITECTURE.md         # Zero-copy SMMU/UVA layout, static Pushbuffer & subsystem specs
 │   ├── HARDWARE_SURVEY.md      # Tegra /dev/nvmap + /dev/nvhost-*-gpu UAPI & QMD v01.07 silicon survey
@@ -193,7 +222,7 @@ uncuda/
 ├── scripts/
 │   ├── deploy_and_verify.sh    # Jetson ARM64 cross-build, ELF/ldd zero-dependency audit & silicon verification
 │   ├── dgx_docker_setup.sh     # Persistent /raid-mapped NVIDIA Docker container provisioner (0 rootfs usage)
-│   ├── deploy_and_verify_dgx.sh# x86_64 Volta sm_70 container build, ELF/ldd audit & 6-model verification
+│   ├── deploy_and_verify_dgx.sh# x86_64 Volta sm_70 container build, ELF/ldd audit & 8-model verification
 │   └── bench_official_cuda.sh  # Timeout-guarded Uncuda vs. cuBLAS/cuDNN/TensorRT 8.2 benchmark runner
 ├── tools/
 │   ├── export_rfdw.py          # Official RF-DETR checkpoint -> .rfdw v2 flat weights & PyTorch Golden exporter

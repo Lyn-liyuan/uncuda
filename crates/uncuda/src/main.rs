@@ -862,16 +862,21 @@ fn cmd_detect(args: &[String]) -> Result<(), String> {
 }
 
 fn print_usage() {
-    eprintln!("Uncuda — Un-CUDA your GPU");
+    eprintln!(
+        "Uncuda v{} — Un-CUDA your GPU (Embedded Tegra nvmap/nvgpu & Discrete dGPU RM/UVM)",
+        env!("CARGO_PKG_VERSION")
+    );
     eprintln!("Usage: uncuda <command> [options]");
     eprintln!("Commands:");
-    eprintln!("  probe    Probe Tegra GPU/NvMap UAPI & bring up 0xB1C0 compute channel");
+    eprintln!("  probe    Probe Tegra (/dev/nvmap+/dev/nvgpu) or Discrete dGPU (/dev/nvidiactl+/dev/nvidia-uvm) UAPI & bring up compute channel");
     eprintln!("  single   Run single-kernel bare-SASS FMA hardware launch & write-back verification");
     eprintln!("  saxpy    Run 2-stage chained bare-SASS FMA static pushbuffer verification");
     eprintln!("  detect   Run end-to-end zero-CUDA RF-DETR detection / instance segmentation on an RGB image (.ppm/.bmp)");
     eprintln!("  segment  Alias for `detect` (automatically decodes & renders instance masks for RF-DETR-Seg `.rfdw`)");
     eprintln!("           Options: --weights <file.rfdw> --image <in.ppm|bmp> [--out <vis.png|bmp>]");
     eprintln!("                    [--golden <pytorch_golden.json>] [--threshold 0.30] [--warmup 1] [--iters 5] [--profile]");
+    eprintln!("Environment:");
+    eprintln!("  UNCUDA_GPU_INDEX=<N>  Select discrete GPU index on multi-GPU hosts (default: 0)");
 }
 
 fn main() {
@@ -882,6 +887,14 @@ fn main() {
         "single" => cmd_single(),
         "saxpy" => cmd_saxpy(),
         "detect" | "segment" => cmd_detect(&args[2..]),
+        "--version" | "-V" | "version" => {
+            println!("uncuda {}", env!("CARGO_PKG_VERSION"));
+            Ok(())
+        }
+        "--help" | "-h" | "help" => {
+            print_usage();
+            Ok(())
+        }
         _ => {
             print_usage();
             Err(format!("unknown subcommand `{cmd}`"))

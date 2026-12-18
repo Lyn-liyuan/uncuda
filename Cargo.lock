@@ -4,25 +4,25 @@ version = 4
 
 [[package]]
 name = "rfdetr-abi"
-version = "0.1.0"
+version = "0.2.0"
 
 [[package]]
 name = "rfdetr-sass-pack"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "rfdetr-abi",
 ]
 
 [[package]]
 name = "tegra-media-io"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "tegra-nvgpu-hal",
 ]
 
 [[package]]
 name = "tegra-nvgpu-hal"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "rfdetr-abi",
  "rfdetr-sass-pack",
@@ -30,7 +30,7 @@ dependencies = [
 
 [[package]]
 name = "uncuda"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "rfdetr-abi",
  "rfdetr-sass-pack",

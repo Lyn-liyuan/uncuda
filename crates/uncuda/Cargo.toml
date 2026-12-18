@@ -4,7 +4,7 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
-description = "Uncuda (Un-CUDA your GPU) — 100% Pure Rust, Zero-CUDA bare-SASS GPU inference engine"
+description = "Uncuda (Un-CUDA your GPU) — 100% Pure Rust, Zero-CUDA bare-SASS GPU inference engine for Embedded Tegra & Discrete dGPUs"
 
 [lib]
 name = "uncuda"

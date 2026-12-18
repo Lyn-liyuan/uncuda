@@ -1,14 +1,14 @@
 # `Uncuda` (`uncuda`)：基于 `llm.asm` 范式的 100% 纯 Rust 零 CUDA 裸 SASS 推理引擎架构设计
 
-## 1. 设计哲学：将 `llm.asm` “去中间层”范式引入 Tegra 视觉计算
+## 1. 设计哲学：将 `llm.asm` “去中间层”范式引入边缘 Tegra 与数据中心独立显卡
 
-传统 Jetson 视觉推理栈（PyTorch / ONNXRuntime / TensorRT + `libcuda.so` + DeepStream / GStreamer / FFmpeg + `glibc`）动辄引入数 GB 的运行时动态库、多层句柄转换拷贝以及每次算子发射的用户态驱动栈开销。
+传统 NVIDIA 视觉推理栈（PyTorch / ONNXRuntime / TensorRT + `libcuda.so` + `cuBLAS` / `cuDNN` + DeepStream / FFmpeg + `glibc`）动辄引入 `1.2 ~ 2.0 GB` 的运行时动态库、数百 MB 的进程匿名内存（Fatbin 解压税）以及每次算子发射的用户态驱动栈开销。
 
-`Uncuda` (*Un-CUDA your GPU*) 借鉴 [`alesha-pro/llm.asm`](https://github.com/alesha-pro/llm.asm) 的极简裸金属思想，结合 NVIDIA Tegra SoC **CPU + GPU + NVDEC 共享同一物理 DRAM 与 SMMU 统一内存** 的先天架构优势，构建 **全栈 100% 纯 Rust、运行期零 `libcuda.so`、零 TensorRT、零 FFmpeg、零动态 `libc`** 的单文件静态边缘视觉推理引擎：
+`Uncuda` (*Un-CUDA your GPU*) 借鉴 [`alesha-pro/llm.asm`](https://github.com/alesha-pro/llm.asm) 的极简裸金属思想，构建了同时打通 **嵌入式 Tegra 统一内存 SoC（`Jetson Nano GM20B sm_53`）** 与 **数据中心独立显卡（`Tesla V100 GV100 sm_70`）** 两大类 NVIDIA 硬件架构的 **100% 纯 Rust、运行期零 `libcuda.so`、零 TensorRT、零 FFmpeg、零动态 `libc`** 单文件静态视觉推理引擎（`864 KiB ~ 1.0 MiB`）：
 
-- **CPU 宿主侧 (`aarch64-unknown-linux-musl` + `rust-lld` 纯静态 ELF)**：
-  - `tegra-nvgpu-hal` 直接使用 ARM64 内联汇编 `svc #0` 发起 Linux 原生系统调用 (`openat` / `ioctl` / `mmap` / `munmap` / `ppoll`)，甚至不依赖 `libc` crate，直接操控 `/dev/nvmap` 与 `/dev/nvhost-*-gpu`（或 L4T R36 `/dev/nvgpu/igpu0/*`）。
-  - 宿主程序仅负责异步 RTSP/RTP H.264/H.265 码流拆包、硬解 `DMA-BUF` 环形队列状态机、一次性静态 SMMU 页表/Pushbuffer 固化，以及尾层统一内存固定长度 Top-K 检测框零拷贝直读分发。
+- **双硬件宿主直驱层 (`aarch64-unknown-linux-musl` & `x86_64-unknown-linux-musl` 纯静态 ELF)**：
+  - **嵌入式 Tegra 后端 (`nvmap.rs` + `nvgpu.rs`)**：使用 ARM64 内联汇编 `svc #0` 发起 Linux 原生系统调用，直接操控 `/dev/nvmap` 统一 LPDDR4 内存与 `/dev/nvhost-*-gpu`（自动兼容 L4T R36 `/dev/nvgpu/igpu0/*`），构建 40-bit SMMU 页表、`QMD v01.07` 与单条 `PCAS` 静态 Pushbuffer（每帧仅 **1 次** `SUBMIT_GPFIFO` 系统调用）。
+  - **数据中心独立显卡后端 (`dgpu_rm_uvm.rs`)**：使用 x86_64 内联汇编 `syscall` 直驱 `/dev/nvidiactl` + `/dev/nvidia<N>` (`nvidia.ko` RM) 与 `/dev/nvidia-uvm` (`nvidia-uvm.ko`)，建立 49-bit Volta GMMU 统一虚拟地址空间（`cpu_ptr == gpu_va`）、BAR1 直映 `900 GB/s` HBM2 `VIDMEM`（含自动溢出至一致性 `SYSMEM` 回退保护）、`VOLTA_COMPUTE_A (0xC3C0)` **内联 `QMD v02.02`**，以及 **`USERD.GPPut` + `VOLTA_USERMODE_A (0xC361)` BAR0 MMIO 门铃直写（稳态每帧 0 次系统调用）**。
 - **GPU 算子侧 (`#![no_std]` + `nvptx64-nvidia-cuda` + 内联 PTX -> 剥离裸 SASS)**：
   - 所有 RF-DETR 核心算子全部用 `#![no_std]` Rust 编写，关键指令通过 `core::arch::asm!` 内联 PTX 精确控制（`fma.rn.f32`、`ld.global.nc.f32`、Warp Shuffle `shfl.bfly.b32`、`rsqrt.approx.f32`，以及 `sm_75+`/`sm_87` Orin 下的 Tensor Core `mma.sync.aligned.m16n8k8`）。
   - `crates/rfdetr-sass-pack/build.rs` 在构建期自动调用 `rustc --target nvptx64-nvidia-cuda -O` 与 `ptxas -O3 -v`，并用纯 Rust ELF 解析器剥离 Cubin 外壳，仅保留裸硬件 SASS 字节流与硬件资源常量表 (`REG_COUNT`, `SMEM_BYTES`, `CBANK_PARAM_OFFSET`)，通过 `include_bytes!()` 静态编入单个 `< 1 MB` 的宿主二进制。
@@ -79,26 +79,28 @@ flowchart LR
      - 解析 `.nv.info` 中的 `EIATTR_REGCOUNT`、`SHT_PROGBITS` `.nv.shared.<kernel>` 大小、`.nv.info.<kernel>` 中的 `EIATTR_PARAM_CBANK` / `EIATTR_CBANK_PARAM_SIZE`；
      - 精确剥离 `.text.<kernel>` 裸机器码字节流落盘为 `.sass` 并计算 SHA-256 指纹，生成强类型 `KernelSpec` 常量表通过 `include_bytes!()` 内嵌至宿主。
 
-### 3.3 Tegra `/dev/nvmap` + `/dev/nvgpu` 硬件直通运行时 (`crates/tegra-nvgpu-hal`)
-1. **零 `libc` 原生 ARM64 Syscall 层 (`syscall.rs`)**：
-   - 使用 `core::arch::asm!("svc #0", ...)` 直接封装 `aarch64` Linux 内核系统调用号（`openat=56`, `close=57`, `ioctl=29`, `mmap=222`, `munmap=215`, `nanosleep=101`, `clock_gettime=113`）。
-2. **统一内存与 SMMU 40-bit 地址空间 (`nvmap.rs` + `nvgpu.rs`)**：
+### 3.3 双架构硬件直通运行时 (`crates/tegra-nvgpu-hal`：Tegra `nvmap/nvgpu` + dGPU `RM/UVM`)
+1. **零 `libc` 双架构原生 Syscall 层 (`syscall.rs`)**：
+   - 在 `aarch64` 下使用 `svc #0`、在 `x86_64` 下使用 `syscall` + `mfence` 直接封装 Linux 内核系统调用（`openat`, `close`, `ioctl`, `mmap`, `munmap`, `ppoll`, `nanosleep`, `clock_gettime`），运行时自动探测当前内核暴露的 GPU 设备拓扑（`DeviceNodeTopology`）。
+2. **嵌入式 Tegra 40-bit SMMU 统一内存后端 (`nvmap.rs` + `nvgpu.rs`)**：
    - `NvMapClient`：创建物理页句柄、支持 `InnerCacheable` / `WriteCombine` 策略、导出/导入 `DMA-BUF` fd、CPU 零拷贝 `mmap`。
    - `TegraGpuContext`：自动探测 L4T R32 (`/dev/nvhost-*-gpu`) 与 L4T R35/R36 (`/dev/nvgpu/igpu0/*`) 节点拓扑；创建 40-bit SMMU `AddressSpace`，预留固定虚拟地址分区：
      - `0x01_0000_0000`: Host FIFO / Pushbuffer / 信号量控制区
      - `0x0e_0000_0000`: Bare SASS 机器码只读区 (`SET_PROGRAM_REGION`)
      - `0x0f_0000_0000`: Constant Bank `c[0x0]`、QMD 描述符表、权重 mmap 区、静态特征图 Arena、NV12 `DMA-BUF` 输入槽位与 Top-K 统一内存输出页
-3. **静态图固化：单条 Pushbuffer + 硬件信号量链 (`qmd.rs` + `pushbuffer.rs`)**：
-   - 初始化阶段一次性构建 RF-DETR 全网所有层的 `c[0x0]` 常量块与 256B 对齐 `QMD` 描述符。
-   - 将全网 `M` 个算子的 `SEND_PCAS_A` + `SEND_SIGNALING_PCAS_B` 以及层间 GPU 内部 `SEMAPHORE_ACQUIRE` / `INVALIDATE_SHADER_CACHES` 固化进 **单条静态 Pushbuffer**。
-   - **稳态每帧开销**：仅需替换输入帧槽指针（或固定双缓冲槽位），向内核触发 **1 次 GPFIFO Kickoff**（在支持 `USERMODE_SUBMIT` 的 Xavier/Orin 上仅需 **1 次 `USERD` 内存写 + MMIO Doorbell**），即可无停顿跑完整个 RF-DETR 网络！
+3. **独立显卡 RM + UVM 49-bit UVA & BAR0 `USERD` 门铃后端 (`dgpu_rm_uvm.rs`)**：
+   - 通过 `NV_ESC_RM_ALLOC` / `NV_ESC_RM_VID_HEAP_CONTROL (0x4a)` / `UVM_CREATE_EXTERNAL_RANGE (73)` / `UVM_MAP_EXTERNAL_ALLOCATION (33)` 在 `0x02_0000_0000` 分配 `2 GiB` 40-bit 兼容统一虚拟地址池（CPU 与 GPU 同址直映），优先将裸 SASS、打包权重与激活 Arena 放入 BAR1 映射的 `900 GB/s` HBM2 `VIDMEM`（超预算或 BAR1 碎片化时自动无缝回退至 PCIe 一致性 `SYSMEM`）。
+   - 建立 `KEPLER_CHANNEL_GROUP_A (0xA06C)` + `VOLTA_CHANNEL_GPFIFO_A (0xC36F)` + `VOLTA_COMPUTE_A (0xC3C0)`（`128 MiB` `UVM_REGISTER_CHANNEL` 上下文窗口，全套 18 个零栈叶核函数 `CRS = 0 B`），稳态帧通过 BAR1 同步读冲刷 WC 缓冲 + `USERD.GPPut` (`+0x8c`) + `VOLTA_USERMODE_A (0xC361)` BAR0 MMIO Doorbell (`+0x90`) 实现 **每帧 0 系统调用提交**。
+4. **静态图固化：单条 Pushbuffer + 硬件信号量链 (`qmd.rs` + `pushbuffer.rs`)**：
+   - 初始化阶段一次性构建 RF-DETR 全网所有层的 `c[0x0]`（`sm_53` `+0x140` / `sm_70` `+0x160`）常量块与 256B 对齐 `QMD v01.07` 或内联 `QMD v02.02` 描述符。
+   - 将全网 `158 ~ 231` 个算子及层间硬件 `QMD.RELEASE0 -> PFIFO SEMAPHORE_ACQUIRE` 屏障固化进 **单条静态 Pushbuffer**，稳态推理全程 **CPU 零层间介入**！
 
 ### 3.4 只读扁平权重与静态特征图 Arena (`crates/uncuda`)
-- **`.rfdw` (RF-DETR Flat Weights v1/v2) 零解析格式**：64B Magic Header + 256B 对齐原始张量段，流式单 Slab 读取期即时执行 DINOv2 12 层 QKV 权重融合与 ARMv8 NEON `vcvt_f16_f32` `HFMA2` Tile 打包，全程 `nvmap_peak == nvmap_live`，零瞬时内存膨胀。
-- **静态生命周期 Arena 规划器 (`ArenaLayout`)**：在引擎启动期按拓扑生命周期复用 Stem、DINOv2 Ping-Pong 激活、Projector `C2f` 瓶颈特征、Deformable Decoder 工作区与 Stage-7 分割头特征缓冲，运行期 `malloc/free` 次数严格为 **0**。
+- **`.rfdw` (RF-DETR Flat Weights v2) 零解析格式**：64B Magic Header + 256B 对齐原始张量段，流式单 Slab 读取期即时执行 DINOv2 12 层 QKV 权重融合与硬件半精度向量打包（ARM64 NEON `vcvt_f16_f32` / x86_64 AVX2+`F16C` `vcvtps2ph`），全程峰值等于常驻，零瞬时显存膨胀。
+- **静态生命周期 Arena 规划器 (`ArenaOffsets`)**：在引擎启动期按拓扑生命周期复用 Stem、DINOv2 Ping-Pong 激活、Projector `C2f` 瓶颈特征、Deformable Decoder 工作区与 Stage-7 分割头特征缓冲，运行期 `malloc/free` 次数严格为 **0**。
 
-### 3.5 全系列多尺度检测与 Stage-7 实例分割静态图扩展 (`RF-DETR` & `RF-DETR-Seg`)
-- **统一静态图编译器**：`RfDetrCompiledEngine::compile` 根据 `.rfdw` Header 自动适配任意分辨率（`312` ~ `576`）、Patch 粒度（`12` / `16`）、Window 划分（`1×1` 全局或 `2×2` 窗口/全局交替）、Decoder 层数（`2L` ~ `5L`）、Query 数（`100` ~ `300`）与可选的 Stage-7 `SegmentationHead`（`4B` / `5B` ConvNeXt Depthwise 交互块），一次性生成 `158 ~ 231` 个链式 `QMD v01.07` 描述符并固化进单条 `6.33 ~ 9.18 KiB` `GPFIFO` Pushbuffer。
+### 3.5 全系列 8 档多尺度检测与 Stage-7 实例分割静态图扩展 (`Nano` ~ `Large` & `Seg-Nano` ~ `Seg-Large`)
+- **统一静态图编译器**：`RfDetrCompiledEngine::compile` 根据 `.rfdw` Header 自动适配全系列 8 档模型分辨率（检测 `384 / 512 / 576 / 704`，分割 `312 / 384 / 432 / 504`）、Patch 粒度（`12` / `16`）、Window 划分（`1×1` 全局或 `2×2` 窗口/全局交替）、Decoder 层数（`2L` ~ `5L`）、Query 数（`100` ~ `300`）与可选的 Stage-7 `SegmentationHead`（`4B` / `5B` ConvNeXt Depthwise 交互块，掩码分辨率 `78×78` ~ `126×126`），一次性生成 `158 ~ 231` 个链式 QMD 描述符并固化进单条静态 `GPFIFO` Pushbuffer。
 - **亚像素对齐全分辨率掩码解码与渲染**：宿主侧仅对置信度过阈值的 `Top-K` 实例从统一内存读取 `[H_m, W_m]` 掩码 Logits，按与官方 `F.interpolate(..., mode="bilinear", align_corners=False)` 完全一致的坐标映射双线性上采样至原图分辨率，对齐 PyTorch FP32 Golden `MaskIoU > 0.999`（像素一致率高达 `99.996%`），并直接渲染半透明彩色实例掩码与 1px 高亮轮廓。
 
 ---
