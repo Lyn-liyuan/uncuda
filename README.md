@@ -67,7 +67,7 @@ All measurements were taken sequentially with exclusive GPU access on the exact 
 
 | Inference Stack | Binary & Runtime Dependencies | Steady-State Latency (`10` runs)<br>`min` / **`p50`** / **`mean`** / `max` | Throughput | **Total Unified Physical RAM**<br>*(`sys_mem_delta` / `VmHWM`)* | Cold Start<br>*(Init + 1st Frame)* | `Top-0` / `Top-1`<br>PyTorch `IoU` |
 |---|---|---|---|---|---|---|
-| **`Uncuda` (`v0.1`, Bare SASS `HFMA2`)**<br>*158 QMDs in 1 static GPFIFO Pushbuffer* | **`793 KiB`** static musl ELF<br>(**`0`** `.so` libraries) | `204.80` / **`205.13`** / **`205.10`** / `205.35 ms` | **`4.88 FPS`**<br>*(Fastest)* | **`66.00 MiB`** (**`1.0×`**)<br>*(`1.67%` of 4 GiB board)* | **`0.71 s`**<br>*(`0.41s` + `0.30s`)* | **`0.999772`**<br>**`0.999777`** |
+| **`Uncuda` (`v0.1`, Bare SASS `HFMA2`)**<br>*158 QMDs in 1 static GPFIFO Pushbuffer* | **`826 KiB`** static musl ELF<br>(**`0`** `.so` libraries) | `204.80` / **`205.13`** / **`205.10`** / `205.35 ms` | **`4.88 FPS`**<br>*(Fastest)* | **`66.00 MiB`** (**`1.0×`**)<br>*(`1.67%` of 4 GiB board)* | **`0.71 s`**<br>*(`0.41s` + `0.30s`)* | **`0.999772`**<br>**`0.999777`** |
 | **Official CUDA 10.2 + cuBLAS + cuDNN**<br>*(Native C++/CUDA, Fused QKV)* | `258 KiB` ELF + **`>750 MiB`**<br>`libcudart` / `libcublas` / `libcudnn` | `257.69` / **`258.52`** / **`258.37`** / `259.17 ms` | `3.87 FPS` | **`1,005.98 MiB`** (**`15.2×`**)<br>*(`VmHWM=1,011.47 MiB`)* | `4.14 s`<br>*(`2.58s` + `1.56s`)* | `0.999993`<br>`0.999999` |
 | **Official CUDA 10.2 + cuBLAS + cuDNN**<br>*(Native C++/CUDA, Standard 3×Q/K/V)* | `258 KiB` ELF + **`>750 MiB`**<br>`libcudart` / `libcublas` / `libcudnn` | `258.21` / **`258.77`** / **`258.69`** / `259.45 ms` | `3.87 FPS` | **`971.14 MiB`** (**`14.7×`**)<br>*(`VmHWM=998.96 MiB`)* | `4.17 s`<br>*(`2.56s` + `1.61s`)* | `0.999993`<br>`0.999999` |
 | **Official TensorRT 8.2.1.9 (FP32)**<br>*(`libnvinfer8` clean deserialized runtime)* | **`>1.2 GiB`** `.so` +<br>**`206.89 MiB`** `.engine` | `261.08` / **`262.71`** / **`262.66`** / `264.21 ms` | `3.81 FPS` | **`1,379.39 MiB`** (**`20.9×`**)<br>*(Build peak: `1,991.35 MiB`)* | `6.70 s` cached<br>*(`121.8 s` build)* | `0.999993`<br>`0.999998` |
@@ -93,12 +93,23 @@ Every variant below executes end-to-end inside **1 single static GPFIFO Pushbuff
 
 | Model Variant | Resolution & Architecture | Static Pushbuffer | Packed Weights + Arena | **Total Live `nvmap` RAM**<br>*(% of 4 GiB Board)* | Steady-State Latency (`p50` / `mean`) | PyTorch FP32 Parity<br>(`Top-0` / `Top-1`) |
 |---|---|---|---|---|---|---|
-| **`rf-detr-nano`**<br>*(Detection)* | `384×384` (`patch=16, win=2`)<br>`12L` Enc · `2L` Dec · `300` Q | `158` QMDs<br>(`6.33 KiB`) | `52.07` + `10.17 MiB` | **`64.08 MiB`** (`1.56%`)<br>*(`VmHWM = 65.74 MiB`)* | **`205.22`** / `205.27 ms`<br>(`4.87 FPS`) | Box IoU: **`0.9998`** / **`0.9998`** |
-| **`rf-detr-small`**<br>*(Detection)* | `512×512` (`patch=16, win=2`)<br>`12L` Enc · `3L` Dec · `300` Q | `175` QMDs<br>(`7.00 KiB`) | `55.56` + `18.05 MiB` | **`75.45 MiB`** (`1.84%`)<br>*(`VmHWM = 77.13 MiB`)* | **`395.85`** / `395.76 ms`<br>(`2.53 FPS`) | Box IoU: **`0.9995`** / **`0.9972`** |
-| **`rf-detr-medium`**<br>*(Detection)* | `576×576` (`patch=16, win=2`)<br>`12L` Enc · `4L` Dec · `300` Q | `192` QMDs<br>(`7.66 KiB`) | `58.79` + `22.83 MiB` | **`83.52 MiB`** (`2.04%`)<br>*(`VmHWM = 85.21 MiB`)* | **`532.17`** / `531.98 ms`<br>(`1.88 FPS`) | Box IoU: **`0.9998`** / **`0.9985`** |
-| **`rf-detr-seg-nano`**<br>*(Instance Seg)* | `312×312` (`patch=12, win=1`)<br>`4L` Dec · `4B` Seg (`78×78` mask) | `211` QMDs<br>(`8.40 KiB`) | `59.25` + `25.25 MiB` | **`86.33 MiB`** (`2.11%`)<br>*(`VmHWM = 88.02 MiB`)* | **`331.46`** / `331.45 ms`<br>(`3.02 FPS`) | Box IoU: **`0.9989`** / **`0.9863`**<br>Mask IoU: **`0.9990`** / **`0.9830`** (`99.99%` px) |
-| **`rf-detr-seg-small`**<br>*(Instance Seg)* | `384×384` (`patch=12, win=2`)<br>`4L` Dec · `4B` Seg (`96×96` mask) | `211` QMDs<br>(`8.40 KiB`) | `59.75` + `37.66 MiB` | **`99.33 MiB`** (`2.43%`)<br>*(`VmHWM = 101.02 MiB`)* | **`445.53`** / `445.51 ms`<br>(`2.24 FPS`) | Box IoU: **`0.9991`** / **`0.9961`**<br>Mask IoU: **`0.9996`** / **`0.9964`** (`99.996%` px) |
-| **`rf-detr-seg-medium`**<br>*(Instance Seg)* | `432×432` (`patch=12, win=2`)<br>`5L` Dec · `5B` Seg (`108×108` mask) | `231` QMDs<br>(`9.18 KiB`) | `63.22` + `48.50 MiB` | **`113.58 MiB`** (`2.77%`)<br>*(`VmHWM = 115.29 MiB`)* | **`631.55`** / `631.56 ms`<br>(`1.58 FPS`) | Box IoU: **`0.9981`** / **`0.9898`**<br>Mask IoU: **`0.9992`** / **`0.9853`** (`99.99%` px) |
+| **`rf-detr-nano`**<br>*(Detection)* | `384×384` (`patch=16, win=2`)<br>`12L` Enc · `2L` Dec · `300` Q | `158` QMDs<br>(`6.33 KiB`) | `52.07` + `10.17 MiB` | **`64.08 MiB`** (`1.56%`)<br>*(`VmHWM = 65.74 MiB`)* | **`205.34`** / `205.24 ms`<br>(`4.87 FPS`) | Box IoU: **`0.9998`** / **`0.9998`** |
+| **`rf-detr-small`**<br>*(Detection)* | `512×512` (`patch=16, win=2`)<br>`12L` Enc · `3L` Dec · `300` Q | `175` QMDs<br>(`7.00 KiB`) | `55.56` + `18.05 MiB` | **`75.45 MiB`** (`1.84%`)<br>*(`VmHWM = 77.13 MiB`)* | **`396.07`** / `397.74 ms`<br>(`2.51 FPS`) | Box IoU: **`0.9995`** / **`0.9972`** |
+| **`rf-detr-medium`**<br>*(Detection)* | `576×576` (`patch=16, win=2`)<br>`12L` Enc · `4L` Dec · `300` Q | `192` QMDs<br>(`7.66 KiB`) | `58.79` + `22.83 MiB` | **`83.52 MiB`** (`2.04%`)<br>*(`VmHWM = 85.20 MiB`)* | **`532.01`** / `532.11 ms`<br>(`1.88 FPS`) | Box IoU: **`0.9998`** / **`0.9985`** |
+| **`rf-detr-seg-nano`**<br>*(Instance Seg)* | `312×312` (`patch=12, win=1`)<br>`4L` Dec · `4B` Seg (`78×78` mask) | `211` QMDs<br>(`8.40 KiB`) | `59.25` + `25.25 MiB` | **`86.33 MiB`** (`2.11%`)<br>*(`VmHWM = 88.02 MiB`)* | **`331.14`** / `331.22 ms`<br>(`3.02 FPS`) | Box IoU: **`0.9989`** / **`0.9863`**<br>Mask IoU: **`0.9990`** / **`0.9830`** (`99.99%` px) |
+| **`rf-detr-seg-small`**<br>*(Instance Seg)* | `384×384` (`patch=12, win=2`)<br>`4L` Dec · `4B` Seg (`96×96` mask) | `211` QMDs<br>(`8.40 KiB`) | `59.75` + `37.66 MiB` | **`99.33 MiB`** (`2.43%`)<br>*(`VmHWM = 101.02 MiB`)* | **`445.75`** / `445.50 ms`<br>(`2.24 FPS`) | Box IoU: **`0.9991`** / **`0.9961`**<br>Mask IoU: **`0.9996`** / **`0.9964`** (`99.996%` px) |
+| **`rf-detr-seg-medium`**<br>*(Instance Seg)* | `432×432` (`patch=12, win=2`)<br>`5L` Dec · `5B` Seg (`108×108` mask) | `231` QMDs<br>(`9.18 KiB`) | `63.22` + `48.50 MiB` | **`113.58 MiB`** (`2.77%`)<br>*(`VmHWM = 115.29 MiB`)* | **`631.92`** / `631.79 ms`<br>(`1.58 FPS`) | Box IoU: **`0.9981`** / **`0.9898`**<br>Mask IoU: **`0.9992`** / **`0.9853`** (`99.99%` px) |
+
+#### 7-Stage Hardware `PTIMER` Silicon Breakdown Across All 6 Variants (`ms`)
+
+| Model Variant | `1.Stem` | `2.DINOv2_Backbone` | `3.Projector_C2f` | `4.TwoStage_Init` | `5.Deform_Decoder` | `6.Head_TopK` | `7.Seg_Mask_Head` | **`PTIMER` Total** |
+|---|---|---|---|---|---|---|---|---|
+| **`rf-detr-nano`** | `2.26` | `167.70` *(81.6%)* | `14.11` | `3.55` | `14.59` *(2L)* | `3.23` | — | **`205.44 ms`** |
+| **`rf-detr-small`** | `3.96` | `336.97` *(85.1%)* | `24.52` | `4.87` | `22.57` *(3L)* | `3.21` | — | **`396.09 ms`** |
+| **`rf-detr-medium`** | `5.09` | `455.50` *(85.6%)* | `31.61` | `5.79` | `30.75` *(4L)* | `3.27` | — | **`532.01 ms`** |
+| **`rf-detr-seg-nano`** | `1.78` | `253.71` *(76.6%)* | `17.12` | `2.32` | `11.41` *(4L, 100Q)* | `1.95` | `42.93` *(19 QMDs, 13.0%)* | **`331.22 ms`** |
+| **`rf-detr-seg-small`** | `2.62` | `337.16` *(75.6%)* | `24.54` | `3.00` | `12.10` *(4L, 100Q)* | `2.11` | `64.22` *(19 QMDs, 14.4%)* | **`445.74 ms`** |
+| **`rf-detr-seg-medium`** | `3.34` | `455.19` *(72.0%)* | `31.58` | `4.85` | `29.18` *(5L, 200Q)* | `2.48` | `105.20` *(22 QMDs, 16.7%)* | **`631.81 ms`** |
 
 ---
 
@@ -149,7 +160,7 @@ Instead of linking `libcuda.so`, `libcudart.so`, or even `libc`, [`crates/tegra-
 uncuda/
 ├── .cargo/config.toml          # Zero-C-toolchain rust-lld static aarch64-unknown-linux-musl config
 ├── LICENSE                     # Apache License 2.0
-├── assets/                     # Real-silicon GM20B detection output showcase
+├── assets/                     # Real-silicon GM20B detection & instance segmentation showcase
 ├── docs/
 │   ├── ARCHITECTURE.md         # Zero-copy SMMU VA layout, static Pushbuffer & subsystem specs
 │   ├── HARDWARE_SURVEY.md      # Tegra /dev/nvmap + /dev/nvhost-*-gpu UAPI & QMD v01.07 silicon survey

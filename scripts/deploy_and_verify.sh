@@ -7,8 +7,10 @@ REMOTE_DIR="/tmp/uncuda-verify"
 WEIGHTS_LOCAL="${RFDETR_WEIGHTS:-weights/rf-detr-nano.rfdw}"
 IMAGE_LOCAL="${RFDETR_IMAGE:-outputs/input.ppm}"
 GOLDEN_LOCAL="${RFDETR_GOLDEN:-outputs/pytorch_golden.json}"
+UNCUDA_CMD="${UNCUDA_CMD:-detect}"
+UNCUDA_EXTRA_ARGS="${UNCUDA_EXTRA_ARGS:-}"
 
-SSH_OPTS=(-o ConnectTimeout=5 -o ServerAliveInterval=5 -o ServerAliveCountMax=3)
+SSH_OPTS=(-o BatchMode=yes -o ConnectTimeout=5 -o ServerAliveInterval=5 -o ServerAliveCountMax=3)
 
 echo "=== [1/4] Building pure-static aarch64-unknown-linux-musl binary (uncuda) ==="
 cargo build --release --target aarch64-unknown-linux-musl -p uncuda
@@ -27,29 +29,34 @@ if [[ -f "${WEIGHTS_LOCAL}" && -f "${IMAGE_LOCAL}" ]]; then
 fi
 
 echo "=== [3/4] Auditing Zero-CUDA / Zero-libc static ELF & running GPU verification on ${TARGET_HOST} ==="
-ssh "${SSH_OPTS[@]}" "${TARGET_HOST}" "chmod +x '${REMOTE_DIR}/uncuda' && \
-  echo '--- [ELF / ldd Audit] ---' && \
-  file '${REMOTE_DIR}/uncuda' && \
-  (ldd '${REMOTE_DIR}/uncuda' 2>&1 || true) && \
-  echo '' && \
-  env -i '${REMOTE_DIR}/uncuda' probe && \
-  echo '' && \
-  env -i '${REMOTE_DIR}/uncuda' single && \
-  echo '' && \
-  env -i '${REMOTE_DIR}/uncuda' saxpy && \
-  if [[ -f '${REMOTE_DIR}/model.rfdw' && -f '${REMOTE_DIR}/input.ppm' ]]; then \
-    echo '' && \
-    GOLDEN_ARG=''; \
-    if [[ -f '${REMOTE_DIR}/golden.json' ]]; then GOLDEN_ARG='--golden ${REMOTE_DIR}/golden.json'; fi; \
-    env -i '${REMOTE_DIR}/uncuda' detect \
-      --weights '${REMOTE_DIR}/model.rfdw' \
-      --image '${REMOTE_DIR}/input.ppm' \
-      --out '${REMOTE_DIR}/detected.png' \
-      \${GOLDEN_ARG} \
-      --threshold 0.30 \
-      --warmup 2 \
-      --iters 5; \
-  fi && \
-  rm -rf '${REMOTE_DIR}'"
+ssh "${SSH_OPTS[@]}" "${TARGET_HOST}" "timeout 120 bash -c \"
+  set -euo pipefail
+  chmod +x '${REMOTE_DIR}/uncuda'
+  echo '--- [ELF / ldd Audit] ---'
+  file '${REMOTE_DIR}/uncuda'
+  (ldd '${REMOTE_DIR}/uncuda' 2>&1 || true)
+  echo ''
+  env -i '${REMOTE_DIR}/uncuda' probe
+  echo ''
+  env -i '${REMOTE_DIR}/uncuda' single
+  echo ''
+  env -i '${REMOTE_DIR}/uncuda' saxpy
+  if [[ -f '${REMOTE_DIR}/model.rfdw' && -f '${REMOTE_DIR}/input.ppm' ]]; then
+    echo ''
+    GOLDEN_ARG=''
+    if [[ -f '${REMOTE_DIR}/golden.json' ]]; then GOLDEN_ARG='--golden ${REMOTE_DIR}/golden.json'; fi
+    cat '${REMOTE_DIR}/model.rfdw' '${REMOTE_DIR}/input.ppm' > /dev/null
+    env -i '${REMOTE_DIR}/uncuda' ${UNCUDA_CMD} \\
+      --weights '${REMOTE_DIR}/model.rfdw' \\
+      --image '${REMOTE_DIR}/input.ppm' \\
+      --out '${REMOTE_DIR}/vis.png' \\
+      \\\${GOLDEN_ARG} \\
+      --threshold 0.30 \\
+      --warmup 2 \\
+      --iters 5 \\
+      ${UNCUDA_EXTRA_ARGS}
+  fi
+  rm -rf '${REMOTE_DIR}'
+\""
 
 echo "=== [4/4] Verification completed & remote temporary directory cleaned ==="

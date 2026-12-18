@@ -28,7 +28,7 @@ Jetson Nano (`Tegra X1`) 采用 **CPU 与 GPU 共享同一块 `4 GiB` (`3956.1 M
 
 | 推理引擎 / 软件栈 | 交付体积与运行时依赖 | 冷启动总耗时<br>*(初始化 + 首帧预热)* | **端到端总物理内存**<br>*(`sys_mem_delta` / `VmHWM`)* | 单帧稳态耗时 (`10` 次)<br>`min` / **`p50`** / **`mean`** / `max` | 稳态吞吐<br>(`FPS`) | `Top-0 person` / `Top-1 skis`<br>*(相对 PyTorch FP32 Golden `IoU`)* |
 |---|---|---|---|---|---|---|
-| **`uncuda`（当前优化版 `HFMA2`）**<br>100% 纯 Rust 零 CUDA 裸 SASS<br>*(`158 QMD` 单 Pushbuffer + `HFMA2` 双缓冲 + Arena 复用)* | **`793 KiB`** 纯静态 musl ELF<br>（`0` 动态库依赖）+ `102.44 MiB` `.rfdw` | **`0.71 s`**<br>*(`0.41 s` 流式加载打包 + `0.30 s` 首帧)* | **`66.00 MiB`**<br>*(`VmHWM=65.73 MiB`，占整板 4GB 的 **1.67%**)* | `204.80` / **`205.13`** / **`205.10`** / `205.35 ms`<br>*(PTIMER 硅片净耗时 `205.56 ms`)* | **4.88 FPS**<br>*(全场最快)* | `0.951252` (**`IoU=0.999772`**)<br>`0.807915` (**`IoU=0.999777`**) |
+| **`uncuda`（当前优化版 `HFMA2`）**<br>100% 纯 Rust 零 CUDA 裸 SASS<br>*(`158 QMD` 单 Pushbuffer + `HFMA2` 双缓冲 + Arena 复用)* | **`826 KiB`** 纯静态 musl ELF<br>（`0` 动态库依赖）+ `102.44 MiB` `.rfdw` | **`0.71 s`**<br>*(`0.41 s` 流式加载打包 + `0.30 s` 首帧)* | **`66.00 MiB`**<br>*(`VmHWM=65.73 MiB`，占整板 4GB 的 **1.67%**)* | `204.80` / **`205.13`** / **`205.10`** / `205.35 ms`<br>*(PTIMER 硅片净耗时 `205.56 ms`)* | **4.88 FPS**<br>*(全场最快)* | `0.951252` (**`IoU=0.999772`**)<br>`0.807915` (**`IoU=0.999777`**) |
 | *`uncuda`（前序 FP32 基线 `8b4fec5`）*<br>*(`158 QMD` 单缓冲 FP32 GEMM)* | `681 KiB` 纯静态 musl ELF + `102.44 MiB` `.rfdw` | `0.86 s`<br>*(`0.27 s` + `0.59 s`)* | `~160 MiB`<br>*(`122.7 MiB` 权重 + `28.32 MiB` Arena + `6 MiB` IO)* | `384.03` / `384.63` / `384.50` / `384.92 ms` | 2.60 FPS | `0.950864` (`IoU=0.999992`)<br>`0.807533` (`IoU=0.999998`) |
 | **Official CUDA 10.2 + cuBLAS 10.2.3 + cuDNN 8.2.1**<br>*(原生 C++/CUDA 融合 QKV，FP32)* | `258 KiB` ELF + `libcudart` / `libcublas` / `libcudnn` (**`>750 MiB`**) + `102.44 MiB` `.rfdw` | **`4.14 s`**<br>*(`2.58 s` 初始化 + `1.56 s` 首帧)* | **`1005.98 MiB`**<br>*(`VmHWM=1011.47 MiB`，**`15.2×` 于我们**)* | `257.69` / **`258.52`** / **`258.37`** / `259.17 ms`<br>*(CUDA Event `mean=257.78 ms`)* | **3.87 FPS** | `0.950864` (`IoU=0.999993`)<br>`0.807533` (`IoU=0.999999`) |
 | **Official CUDA 10.2 + cuBLAS 10.2.3 + cuDNN 8.2.1**<br>*(原生 C++/CUDA 标准 3×Q/K/V，FP32)* | 同上 (**`>750 MiB`** 动态库) + `102.44 MiB` `.rfdw` | **`4.17 s`**<br>*(`2.56 s` 初始化 + `1.61 s` 首帧)* | **`971.14 MiB`**<br>*(`VmHWM=998.96 MiB`，**`14.7×` 于我们**)* | `258.21` / **`258.77`** / **`258.69`** / `259.45 ms`<br>*(CUDA Event `mean=258.16 ms`)* | **3.87 FPS** | `0.950864` (`IoU=0.999993`)<br>`0.807533` (`IoU=0.999999`) |
@@ -56,7 +56,7 @@ Jetson Nano (`Tegra X1`) 采用 **CPU 与 GPU 共享同一块 `4 GiB` (`3956.1 M
 | **占 Jetson Nano 整板 `4 GiB` 物理内存比例** | **`1.67%`** | **`24.5% ~ 25.4%`** | **`34.9%`** *(编译期峰值 `50.3%`)* | **`26.8%`** *(编译期峰值 `49.7%`)* |
 
 ### 内存压缩与零膨胀关键机制
-1. **彻底消除 `~800 MiB ~ 1.1 GiB` 的闭源算子库 Fatbin 税**：在 JetPack 4.6 上，调用一次 `cublasCreate()` + `cudnnCreate()`（以及 TensorRT `createInferRuntime()`）会将 `libcublas`、`libcudnn_cnn_infer`、`libcudnn_ops_infer`、`libnvinfer` 中数千个预编译架构核函数索引与运行时页表载入进程匿名内存（仅 `RssAnon + RssFile` 就高达 `820 ~ 1150 MiB`）；而 `uncuda` 仅将当前网络真正用到的 **15 个裸 SASS 核函数（总计 `< 96 KiB` 机器码）** 直接映射进 SMMU 代码页，`RssAnon` 仅 **`0.94 MiB`**。
+1. **彻底消除 `~800 MiB ~ 1.1 GiB` 的闭源算子库 Fatbin 税**：在 JetPack 4.6 上，调用一次 `cublasCreate()` + `cudnnCreate()`（以及 TensorRT `createInferRuntime()`）会将 `libcublas`、`libcudnn_cnn_infer`、`libcudnn_ops_infer`、`libnvinfer` 中数千个预编译架构核函数索引与运行时页表载入进程匿名内存（仅 `RssAnon + RssFile` 就高达 `820 ~ 1150 MiB`）；而 `uncuda` 仅将当前引擎覆盖全部检测与实例分割的 **18 个裸 SASS 核函数（总计 `~234 KiB` 裸机器码）** 直接映射进 SMMU 代码页，`RssAnon` 仅 **`0.94 ~ 0.98 MiB`**。
 2. **流式单 Slab 权重融合与 `HFMA2` Tile 打包（`122.7 MiB -> 52.07 MiB`）**：`LoadedFlatWeights::load_into_gpu` 通过仅 `~1.7 MiB` 的可复用主机暂存块（加载完毕立即 `drop` 归还）边读盘边完成 DINOv2 12 层 Q/K/V 权重融合与 `[ceil(N/64), ceil(K/16), 16, 64]` `f16` 硬件 Tile 重排（辅以 ARMv8 NEON `vcvt_f16_f32` 4 路硬件指令加速，耗时仅 `363.68 ms`），全程 `nvmap_peak == nvmap_live == 64.08 MiB`，**零瞬时内存尖峰**。
 3. **跨阶段生命周期 Arena 精细复用（`28.32 MiB -> 10.17 MiB`）**：在不覆盖全部 6 个逐层 Golden 校验探针的前提下，让 Stem `im2col/patch_proj`、DINOv2 主干 Ping-Pong 激活、Projector `C2f` 瓶颈特征与 Deformable Decoder 工作区按拓扑生命周期共享同一块 `10.17 MiB` 物理 `nvmap` 区域。
 
@@ -88,7 +88,48 @@ Jetson Nano (`Tegra X1`) 采用 **CPU 与 GPU 共享同一块 `4 GiB` (`3956.1 M
 
 ---
 
-## 5. JetPack 4.6 TensorRT 8.2 导出避坑记录（已固化至 `tools/export_trt82_onnx.py`）
+## 5. 全系列 6 档模型（`RF-DETR` 检测 & `RF-DETR-Seg` 实例分割）实机评测与 `PTIMER` 硅片剖析
+
+在同一台 `4 GiB` Jetson Nano (`GM20B sm_53`) 上，采用同一个 `826 KiB` 纯静态 `uncuda` 二进制，在 `env -i` 零动态库环境下以**单模型顺序加载 -> 页缓存预热 -> `warmup=3, iters=10, --profile` -> 权重即刻释放**流程完成全系列 6 款模型的端到端实机验证：
+
+### 5.1 端到端稳态耗时、静态图规模与统一物理内存水位总表
+
+| 模型变体 | 分辨率与架构配置 | 静态 Pushbuffer | 权重压缩 (`FP32 -> Packed`) + Arena | **`nvmap_live` (`== peak`)** / `VmHWM` (`RssAnon`) | 系统内存净增量 `sys_mem_delta` | 稳态耗时 (`10` 次, `ms`)<br>`min` / **`p50`** / **`mean`** / `max` | 吞吐 (`FPS`) |
+|---|---|---|---|---|---|---|---|
+| **`rf-detr-nano`** | `384×384` (`p=16, win=2`)<br>`12L` Enc · `2L` Dec · `300Q` | `158` QMDs<br>(`1621` words = `6.33 KiB`) | `102.44 -> 52.07 MiB`<br>+ `10.17 MiB` Arena | **`64.08 MiB`** (`1.56%`)<br>`VmHWM=65.74 MiB` (`0.95 MiB`) | `65.94 MiB` | `204.33` / **`205.34`** / **`205.24`** / `205.45` | **`4.87 FPS`** |
+| **`rf-detr-small`** | `512×512` (`p=16, win=2`)<br>`12L` Enc · `3L` Dec · `300Q` | `175` QMDs<br>(`1791` words = `7.00 KiB`) | `108.71 -> 55.56 MiB`<br>+ `18.05 MiB` Arena | **`75.45 MiB`** (`1.84%`)<br>`VmHWM=77.13 MiB` (`0.94 MiB`) | `70.62 MiB` | `395.39` / **`396.07`** / **`397.74`** / `413.28` | **`2.51 FPS`** |
+| **`rf-detr-medium`** | `576×576` (`p=16, win=2`)<br>`12L` Enc · `4L` Dec · `300Q` | `192` QMDs<br>(`1961` words = `7.66 KiB`) | `114.73 -> 58.79 MiB`<br>+ `22.83 MiB` Arena | **`83.52 MiB`** (`2.04%`)<br>`VmHWM=85.20 MiB` (`0.96 MiB`) | `81.01 MiB` | `531.78` / **`532.01`** / **`532.11`** / `532.85` | **`1.88 FPS`** |
+| **`rf-detr-seg-nano`** | `312×312` (`p=12, win=1`)<br>`4L` Dec · `4B` Seg (`78×78`) · `100Q` | `211` QMDs<br>(`2151` words = `8.40 KiB`) | `116.69 -> 59.25 MiB`<br>+ `25.25 MiB` Arena | **`86.33 MiB`** (`2.11%`)<br>`VmHWM=88.02 MiB` (`0.95 MiB`) | `93.48 MiB` | `330.80` / **`331.14`** / **`331.22`** / `331.82` | **`3.02 FPS`** |
+| **`rf-detr-seg-small`** | `384×384` (`p=12, win=2`)<br>`4L` Dec · `4B` Seg (`96×96`) · `100Q` | `211` QMDs<br>(`2151` words = `8.40 KiB`) | `117.20 -> 59.75 MiB`<br>+ `37.66 MiB` Arena | **`99.33 MiB`** (`2.43%`)<br>`VmHWM=101.02 MiB` (`0.95 MiB`) | `101.48 MiB` | `444.62` / **`445.75`** / **`445.50`** / `446.08` | **`2.24 FPS`** |
+| **`rf-detr-seg-medium`** | `432×432` (`p=12, win=2`)<br>`5L` Dec · `5B` Seg (`108×108`) · `200Q` | `231` QMDs<br>(`2351` words = `9.18 KiB`) | `123.57 -> 63.22 MiB`<br>+ `48.50 MiB` Arena | **`113.58 MiB`** (`2.77%`)<br>`VmHWM=115.29 MiB` (`0.98 MiB`) | `122.26 MiB` | `630.88` / **`631.92`** / **`631.79`** / `632.24` | **`1.58 FPS`** |
+
+> 全系列 6 款模型（哪怕最大的 `rf-detr-seg-medium` `231 QMD` 像素级实例分割模型）在 `4 GiB` Jetson Nano 上均保持 **`nvmap_peak == nvmap_live`（零加载瞬时显存尖峰）**、**进程 `RssAnon < 1.0 MiB`**，最大常驻显存仅 **`113.58 MiB`（占整板 `2.77%`）**。
+
+### 5.2 硬件 64-bit `PTIMER` 7 阶段硅片耗时全量拆解
+
+| 模型变体 | `1.Stem` | `2.DINOv2_Backbone` | `3.Projector_C2f` | `4.TwoStage_Init` | `5.Deform_Decoder` | `6.Head_TopK` | `7.Seg_Mask_Head`<br>*(分割头子算子明细)* | **`PTIMER` 总跨度** |
+|---|---|---|---|---|---|---|---|---|
+| **`rf-detr-nano`** | `2.262 ms`<br>*(1.1%)* | `167.697 ms`<br>*(81.6%, 88 QMDs)* | `14.107 ms`<br>*(6.9%, 17 QMDs)* | `3.554 ms`<br>*(1.7%, 10 QMDs)* | `14.591 ms`<br>*(7.1%, 34 QMDs)* | `3.226 ms`<br>*(1.6%, 6 QMDs)* | — | **`205.44 ms`** |
+| **`rf-detr-small`** | `3.962 ms`<br>*(1.0%)* | `336.966 ms`<br>*(85.1%, 88 QMDs)* | `24.522 ms`<br>*(6.2%, 17 QMDs)* | `4.865 ms`<br>*(1.2%, 10 QMDs)* | `22.568 ms`<br>*(5.7%, 51 QMDs)* | `3.208 ms`<br>*(0.8%, 6 QMDs)* | — | **`396.09 ms`** |
+| **`rf-detr-medium`** | `5.090 ms`<br>*(1.0%)* | `455.495 ms`<br>*(85.6%, 88 QMDs)* | `31.613 ms`<br>*(5.9%, 17 QMDs)* | `5.790 ms`<br>*(1.1%, 10 QMDs)* | `30.752 ms`<br>*(5.8%, 68 QMDs)* | `3.273 ms`<br>*(0.6%, 6 QMDs)* | — | **`532.01 ms`** |
+| **`rf-detr-seg-nano`** | `1.784 ms`<br>*(0.5%)* | `253.710 ms`<br>*(76.6%, 88 QMDs)* | `17.119 ms`<br>*(5.2%, 17 QMDs)* | `2.318 ms`<br>*(0.7%, 10 QMDs)* | `11.409 ms`<br>*(3.4%, 68 QMDs)* | `1.950 ms`<br>*(0.6%, 6 QMDs)* | **`42.929 ms`** *(13.0%, 19 QMDs)*<br>`dwconv3x3=8.31ms`, `mask_logits=3.44ms`, `upsample=0.79ms` | **`331.22 ms`** |
+| **`rf-detr-seg-small`** | `2.617 ms`<br>*(0.6%)* | `337.157 ms`<br>*(75.6%, 88 QMDs)* | `24.535 ms`<br>*(5.5%, 17 QMDs)* | `3.003 ms`<br>*(0.7%, 10 QMDs)* | `12.099 ms`<br>*(2.7%, 68 QMDs)* | `2.111 ms`<br>*(0.5%, 6 QMDs)* | **`64.216 ms`** *(14.4%, 19 QMDs)*<br>`dwconv3x3=13.03ms`, `mask_logits=5.14ms`, `upsample=1.19ms` | **`445.74 ms`** |
+| **`rf-detr-seg-medium`** | `3.336 ms`<br>*(0.5%)* | `455.189 ms`<br>*(72.0%, 88 QMDs)* | `31.575 ms`<br>*(5.0%, 17 QMDs)* | `4.849 ms`<br>*(0.8%, 10 QMDs)* | `29.182 ms`<br>*(4.6%, 85 QMDs)* | `2.481 ms`<br>*(0.4%, 6 QMDs)* | **`105.200 ms`** *(16.7%, 22 QMDs)*<br>`dwconv3x3=20.57ms`, `mask_logits=13.07ms`, `upsample=1.51ms` | **`631.81 ms`** |
+
+### 5.3 对齐官方 PyTorch FP32 Golden 逐层与端到端框/分割掩码精度核验
+
+| 模型变体 | `Projector` `max_err` | `Decoder` `max_err` | `Top-0 person` (`cls=1`)<br>Score (`GPU` vs `Ref`) · Box `IoU` · `MaskIoU` (`px acc`) | `Top-1 skis` (`cls=35`)<br>Score (`GPU` vs `Ref`) · Box `IoU` · `MaskIoU` (`px acc`) | Golden 判定 |
+|---|---|---|---|---|---|
+| **`rf-detr-nano`** | `1.09e-3` | `9.44e-3` | `0.951252` vs `0.950860` (`3.9e-4`) · **`IoU=0.999772`** (`0.021px`) | `0.807915` vs `0.807536` (`3.8e-4`) · **`IoU=0.999777`** (`0.008px`) | **`PASS`** |
+| **`rf-detr-small`** | `3.05e-3` | `1.48e-2` | `0.956212` vs `0.957276` (`1.1e-3`) · **`IoU=0.999480`** (`0.086px`) | `0.828640` vs `0.831909` (`3.3e-3`) · **`IoU=0.997210`** (`0.056px`) | **`PASS`** |
+| **`rf-detr-medium`** | `1.74e-3` | `1.11e-2` | `0.947746` vs `0.947363` (`3.8e-4`) · **`IoU=0.999793`** (`0.020px`) | `0.799925` vs `0.797354` (`2.6e-3`) · **`IoU=0.998488`** (`0.080px`) | **`PASS`** |
+| **`rf-detr-seg-nano`** | `8.81e-4` | `9.73e-3` | `0.950738` vs `0.950367` (`3.7e-4`) · **`IoU=0.998925`**<br>**`MaskIoU=0.998951`** (`99.9890%`, `28566/28596px`) | `0.802983` vs `0.815037` (`1.2e-2`) · **`IoU=0.986297`**<br>**`MaskIoU=0.983007`** (`99.9710%`, `4626/4593px`) | **`PASS`** |
+| **`rf-detr-seg-small`** | `1.04e-3` | `1.38e-2` | `0.954789` vs `0.954605` (`1.8e-4`) · **`IoU=0.999082`**<br>**`MaskIoU=0.999617`** (`99.9960%`, `28750/28747px`) | `0.842043` vs `0.841904` (`1.4e-4`) · **`IoU=0.996127`**<br>**`MaskIoU=0.996396`** (`99.9945%`, `4151/4158px`) | **`PASS`** |
+| **`rf-detr-seg-medium`** | `8.47e-4` | `2.56e-2` | `0.950957` vs `0.950735` (`2.2e-4`) · **`IoU=0.998071`**<br>**`MaskIoU=0.999207`** (`99.9915%`, `29017/28994px`) | `0.751515` vs `0.753685` (`2.2e-3`) · **`IoU=0.989790`**<br>**`MaskIoU=0.985294`** (`99.9790%`, `3850/3845px`) | **`PASS`** |
+
+---
+
+## 6. JetPack 4.6 TensorRT 8.2 导出避坑记录（已固化至 `tools/export_trt82_onnx.py`）
 
 在 JetPack 4.6.2（`TensorRT 8.2.1.9`）上直接导入官方 `rfdetr` 默认导出的 ONNX 会先后触发 3 个兼容性阻塞点，`tools/export_trt82_onnx.py` 已全部自动处理：
 
@@ -98,13 +139,19 @@ Jetson Nano (`Tegra X1`) 采用 **CPU 与 GPU 共享同一块 `4 GiB` (`3956.1 M
 
 ---
 
-## 6. 一键复现命令
+## 7. 一键复现命令
 
 ```bash
-# 1. 运行零 CUDA uncuda vs 官方 CUDA 10.2 + cuBLAS + cuDNN 实机速度与物理内存对比评测（强制超时与自动清理）
+# 1. 运行零 CUDA uncuda 全系列检测 / 实例分割实机验证与硬件 PTIMER 剖析（支持 nano/small/medium/seg-nano/seg-small/seg-medium）
+UNCUDA_CMD=segment RFDETR_WEIGHTS=weights/rf-detr-seg-small.rfdw \
+  RFDETR_GOLDEN=outputs/seg-small/pytorch_golden.json \
+  UNCUDA_EXTRA_ARGS="--warmup 3 --iters 10 --profile" \
+  ./scripts/deploy_and_verify.sh user@jetson-host
+
+# 2. 运行零 CUDA uncuda vs 官方 CUDA 10.2 + cuBLAS + cuDNN 实机速度与物理内存对比评测（强制超时与自动清理）
 ./scripts/bench_official_cuda.sh user@jetson-host
 
-# 2. （可选）在本机导出 TensorRT 8.2 兼容且预折叠常量的 ONNX，并连同 TensorRT 8.2 FP32/FP16 独立部署进程一并评测
+# 3. （可选）在本机导出 TensorRT 8.2 兼容且预折叠常量的 ONNX，并连同 TensorRT 8.2 FP32/FP16 独立部署进程一并评测
 python3 tools/export_trt82_onnx.py --variant nano --out-dir /tmp/rfdetr_trt82_onnx
 WITH_TRT=1 SAVE_VIS=1 RFDETR_ONNX=/tmp/rfdetr_trt82_onnx/rfdetr-nano.onnx ./scripts/bench_official_cuda.sh user@jetson-host
 ```
