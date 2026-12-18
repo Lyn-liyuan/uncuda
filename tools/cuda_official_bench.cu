@@ -5,7 +5,7 @@
 // `-DUSE_TENSORRT` `libnvinfer` + `libnvonnxparser`) on identical `.rfdw` weights, resolution (`384x384`),
 // and test image (`input.ppm`, `640x425`) against Zero-CUDA `uncuda`.
 //
-// Build (CUDA + cuBLAS + cuDNN):
+// Build (CUDA + cuBLAS + cuDNN, e.g. sm_53 Jetson or sm_70 Tesla V100):
 //   /usr/local/cuda/bin/nvcc -O3 -std=c++14 -arch=sm_53 tools/cuda_official_bench.cu \
 //     -o cuda_official_bench -lcudart -lcublas -lcudnn
 //
@@ -824,13 +824,13 @@ __global__ void two_stage_topk_gather_kernel(
     uint32_t top_k,
     float base_wh
 ) {
-    __shared__ float s_scores[1088];
-    __shared__ uint32_t s_sel[1088];
+    __shared__ float s_scores[2304];
+    __shared__ uint32_t s_sel[2304];
 
     uint32_t tid = threadIdx.x;
     uint32_t nthreads = blockDim.x;
     uint32_t total_s = grid_h * grid_w;
-    if (total_s == 0 || total_s > 1088) return;
+    if (total_s == 0 || total_s > 2304) return;
 
     float inv_w = 1.0f / static_cast<float>(grid_w);
     float inv_h = 1.0f / static_cast<float>(grid_h);
