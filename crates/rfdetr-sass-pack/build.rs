@@ -37,6 +37,9 @@ const KERNEL_ORDER: &[(&str, &str)] = &[
     ("MsDeformAttnSampling", "ms_deform_attn_sampling_kernel"),
     ("MsDeformCaFused", "ms_deform_ca_fused_kernel"),
     ("TopKDecodePostproc", "topk_decode_postproc_kernel"),
+    ("BilinearUpsampleNhwc", "bilinear_upsample_nhwc_kernel"),
+    ("DepthwiseConv3x3Nhwc", "depthwise_conv3x3_nhwc_kernel"),
+    ("SegMaskLogits", "seg_mask_logits_kernel"),
 ];
 
 fn main() {

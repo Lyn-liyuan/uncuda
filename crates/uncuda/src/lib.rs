@@ -58,6 +58,12 @@ mod tests {
         assert_eq!(from_ppm.height, height);
         assert_eq!(from_ppm.rgb, rgb);
 
+        let mut mask = vec![0u8; (width * height) as usize];
+        for yy in 4..8 {
+            for xx in 5..12 {
+                mask[(yy * width + xx) as usize] = 1;
+            }
+        }
         let mut annotated = from_ppm;
         annotated.draw_annotations(&[BoxAnnotation {
             x1: 2.0,
@@ -66,6 +72,7 @@ mod tests {
             y2: 9.0,
             label: "PERSON 95.1%".to_string(),
             color: palette_color(1),
+            mask: Some(mask),
         }]);
         annotated.save_bmp(&bmp_path).unwrap();
         let from_bmp = RgbImage::load(&bmp_path).unwrap();

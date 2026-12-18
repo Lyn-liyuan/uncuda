@@ -302,6 +302,49 @@ pub struct TopKPostprocParams {
     pub bbox_reparam: u32,
 }
 
+/// Bilinear 2D spatial feature upsampling (`align_corners=False`) in contiguous NHWC layout (`48` bytes).
+#[repr(C, align(8))]
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct BilinearUpsampleNhwcParams {
+    pub src_va: u64, // [src_h, src_w, channels]
+    pub dst_va: u64, // [dst_h, dst_w, channels]
+    pub src_h: u32,
+    pub src_w: u32,
+    pub dst_h: u32,
+    pub dst_w: u32,
+    pub channels: u32,
+    pub _pad: [u32; 3],
+}
+
+/// Depthwise `3x3` (`stride=1, padding=1, groups=channels`) NHWC 2D Convolution + Bias (`48` bytes).
+/// Expects `weight_va` in `[3, 3, channels]` layout for 128-bit coalesced vector loads across channels.
+#[repr(C, align(8))]
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct DepthwiseConv3x3NhwcParams {
+    pub input_va: u64,  // [h, w, channels]
+    pub weight_va: u64, // [3, 3, channels]
+    pub bias_va: u64,   // [channels] (or 0 if disabled)
+    pub output_va: u64, // [h, w, channels]
+    pub h: u32,
+    pub w: u32,
+    pub channels: u32,
+    pub _pad: u32,
+}
+
+/// Segmentation mask contraction (`out[q, hw] = sum_c query[q, c] * spatial[hw, c] + *bias_va`) (`48` bytes).
+#[repr(C, align(8))]
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SegMaskLogitsParams {
+    pub query_va: u64,   // [num_queries, interaction_dim]
+    pub spatial_va: u64, // [spatial_tokens, interaction_dim]
+    pub bias_va: u64,    // [1] scalar bias f32 (or 0 if disabled)
+    pub out_va: u64,     // [num_queries, spatial_tokens]
+    pub num_queries: u32,
+    pub spatial_tokens: u32,
+    pub interaction_dim: u32,
+    pub _pad: u32,
+}
+
 /// Fixed-size 32-byte detection record written directly to unified memory by GPU.
 #[repr(C, align(8))]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -408,6 +451,9 @@ const _: () = {
     assert!(core::mem::size_of::<MsDeformSamplingParams>() == 72);
     assert!(core::mem::size_of::<MsDeformCrossAttnParams>() == 64);
     assert!(core::mem::size_of::<TopKPostprocParams>() == 56);
+    assert!(core::mem::size_of::<BilinearUpsampleNhwcParams>() == 48);
+    assert!(core::mem::size_of::<DepthwiseConv3x3NhwcParams>() == 48);
+    assert!(core::mem::size_of::<SegMaskLogitsParams>() == 48);
     assert!(core::mem::size_of::<TopKDetection>() == 32);
     assert!(core::mem::size_of::<FlatWeightsHeader>() == 64);
     assert!(core::mem::size_of::<FlatTensorEntry>() == 128);

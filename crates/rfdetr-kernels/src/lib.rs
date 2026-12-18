@@ -11,9 +11,10 @@
 //! operator graph with 0 stack spill (`stack_frame_bytes == 0`).
 
 use rfdetr_abi::{
-    Conv3x3NhwcParams, DinoV2FlashAttnParams, DinoV2GemmParams, DinoV2LayerNormParams,
-    ElementwiseAddParams, EmbedWinAssembleParams, MAX_TOPK_DETECTIONS, MsDeformCrossAttnParams,
-    MsDeformSamplingParams, Nv12PatchEmbedParams, RgbResizeIm2ColParams, SaxpyFmaParams,
+    BilinearUpsampleNhwcParams, Conv3x3NhwcParams, DepthwiseConv3x3NhwcParams,
+    DinoV2FlashAttnParams, DinoV2GemmParams, DinoV2LayerNormParams, ElementwiseAddParams,
+    EmbedWinAssembleParams, MAX_TOPK_DETECTIONS, MsDeformCrossAttnParams, MsDeformSamplingParams,
+    Nv12PatchEmbedParams, RgbResizeIm2ColParams, SaxpyFmaParams, SegMaskLogitsParams,
     StageUnwindowLnCatParams, TOPK_OUTPUT_MAGIC, TopKDetection, TopKOutputPage, TopKPostprocParams,
     TwoStageRefpointSineParams, TwoStageTopKGatherParams,
 };
@@ -284,6 +285,33 @@ pub mod ptx {
             );
         }
         (f32::from_bits(x), f32::from_bits(y), f32::from_bits(z), f32::from_bits(w))
+    }
+
+    #[inline(always)]
+    pub unsafe fn smem_q_store_f32(byte_off: u32, val: f32) {
+        let bits = val.to_bits();
+        unsafe {
+            asm!(
+                "{{\n\t.reg .u32 %sm_p;\n\tmov.u32 %sm_p, smem_fa_q;\n\tadd.u32 %sm_p, %sm_p, {off};\n\tst.shared.b32 [%sm_p], {v};\n\t}}",
+                off = in(reg32) byte_off,
+                v = in(reg32) bits,
+                options(nostack)
+            );
+        }
+    }
+
+    #[inline(always)]
+    pub unsafe fn smem_q_load_f32(byte_off: u32) -> f32 {
+        let bits: u32;
+        unsafe {
+            asm!(
+                "{{\n\t.reg .u32 %sm_p;\n\tmov.u32 %sm_p, smem_fa_q;\n\tadd.u32 %sm_p, %sm_p, {off};\n\tld.shared.b32 {v}, [%sm_p];\n\t}}",
+                v = out(reg32) bits,
+                off = in(reg32) byte_off,
+                options(nostack, readonly)
+            );
+        }
+        f32::from_bits(bits)
     }
 
     /// Vectorized 128-bit (`STS.128`) shared-memory `v4.f32` store to `smem_fa_q` (`byte_off` must be 16B aligned).
@@ -2955,7 +2983,7 @@ pub unsafe extern "ptx-kernel" fn elementwise_add_kernel(params: ElementwiseAddP
 
 // ============================================================================
 // Kernel 11: Two-Stage Encoder Proposal Scoring, Top-K Selection & Anchor Gather
-//            Launch with `gridDim = (1,1,1)`, `blockDim = (256,1,1)` (`S <= 1088`).
+//            Launch with `gridDim = (1,1,1)`, `blockDim = (256,1,1)` (`S <= 2304`).
 // ============================================================================
 #[cfg(target_arch = "nvptx64")]
 #[unsafe(no_mangle)]
@@ -2963,7 +2991,7 @@ pub unsafe extern "ptx-kernel" fn two_stage_topk_gather_kernel(params: TwoStageT
     let tid = unsafe { ptx::tid_x() };
     let nthreads = unsafe { ptx::ntid_x() };
     let total_s = params.grid_h * params.grid_w;
-    if total_s == 0 || total_s > 1088 {
+    if total_s == 0 || total_s > 2304 {
         return;
     }
 
@@ -2972,7 +3000,7 @@ pub unsafe extern "ptx-kernel" fn two_stage_topk_gather_kernel(params: TwoStageT
     let wh = params.base_wh;
     let wh_valid = wh > 0.01 && wh < 0.99;
 
-    // 1. Parallel per-token max class logit + proposal validity mask -> smem_tile_a
+    // 1. Parallel per-token max class logit + proposal validity mask -> smem_fa_q (9216B = 2304 floats)
     let mut s = tid;
     while s < total_s {
         let gy = unsafe { ptx::div_u32(s, params.grid_w) };
@@ -2997,17 +3025,18 @@ pub unsafe extern "ptx-kernel" fn two_stage_topk_gather_kernel(params: TwoStageT
             -1.0e35f32
         };
 
-        unsafe { ptx::smem_a_store_f32(s * 4, score) };
+        unsafe { ptx::smem_q_store_f32(s * 4, score) };
         s += nthreads;
     }
 
     unsafe { ptx::bar_sync_0() };
 
     // 2. First warp (`tid < 32`) executes 32-way parallel warp-argmax tournament for `k = 0..top_k`
-    let top_k = if params.top_k <= total_s {
+    let max_sel = if total_s < 1152 { total_s } else { 1152 };
+    let top_k = if params.top_k <= max_sel {
         params.top_k
     } else {
-        total_s
+        max_sel
     };
     if tid < 32 {
         let mut k = 0u32;
@@ -3016,7 +3045,7 @@ pub unsafe extern "ptx-kernel" fn two_stage_topk_gather_kernel(params: TwoStageT
             let mut local_idx = u32::MAX;
             let mut idx = tid;
             while idx < total_s {
-                let sc = unsafe { ptx::smem_a_load_f32(idx * 4) };
+                let sc = unsafe { ptx::smem_q_load_f32(idx * 4) };
                 if sc > local_best || (sc == local_best && idx < local_idx) {
                     local_best = sc;
                     local_idx = idx;
@@ -3027,7 +3056,7 @@ pub unsafe extern "ptx-kernel" fn two_stage_topk_gather_kernel(params: TwoStageT
             if tid == 0 {
                 unsafe {
                     ptx::smem_b_store_u32(k * 4, best_idx);
-                    ptx::smem_a_store_f32(best_idx * 4, -1.0e38f32);
+                    ptx::smem_q_store_f32(best_idx * 4, -1.0e38f32);
                 }
             }
             // Implicit warp convergence + shfl.sync barrier on next iteration
@@ -3683,4 +3712,439 @@ pub unsafe extern "ptx-kernel" fn topk_decode_postproc_kernel(params: TopKPostpr
         ptx::stg_u32(params.output_page_va, TOPK_OUTPUT_MAGIC);
         ptx::stg_release_sys_u32(params.output_page_va + 4, params.frame_seq);
     }
+}
+
+// ============================================================================
+// Kernel 15: Bilinear 2D Feature Upsampling (`align_corners=False`, NHWC, LDG.128/STG.128)
+// ============================================================================
+#[cfg(target_arch = "nvptx64")]
+#[unsafe(no_mangle)]
+pub unsafe extern "ptx-kernel" fn bilinear_upsample_nhwc_kernel(params: BilinearUpsampleNhwcParams) {
+    if params.src_h == 0 || params.src_w == 0 || params.dst_h == 0 || params.dst_w == 0 || params.channels == 0 {
+        return;
+    }
+
+    let inv_dst_h = unsafe { ptx::rcp_f32(params.dst_h as f32) };
+    let inv_dst_w = unsafe { ptx::rcp_f32(params.dst_w as f32) };
+    let max_sy = (params.src_h - 1) as f32;
+    let max_sx = (params.src_w - 1) as f32;
+
+    if (params.channels & 3) == 0 && ((params.src_va | params.dst_va) & 15) == 0 {
+        let c_vec = params.channels >> 2;
+        let total_vecs = params.dst_h * params.dst_w * c_vec;
+        let vec_idx = unsafe { ptx::ctaid_x() * ptx::ntid_x() + ptx::tid_x() };
+        if vec_idx >= total_vecs {
+            return;
+        }
+
+        let pix = unsafe { ptx::div_u32(vec_idx, c_vec) };
+        let c = unsafe { ptx::rem_u32(vec_idx, c_vec) } * 4;
+        let dy = unsafe { ptx::div_u32(pix, params.dst_w) };
+        let dx = unsafe { ptx::rem_u32(pix, params.dst_w) };
+
+        let fy = (((dy as f32) + 0.5) * (params.src_h as f32) * inv_dst_h - 0.5).clamp(0.0, max_sy);
+        let fx = (((dx as f32) + 0.5) * (params.src_w as f32) * inv_dst_w - 0.5).clamp(0.0, max_sx);
+
+        let y0 = fy as u32;
+        let y1 = if y0 + 1 < params.src_h { y0 + 1 } else { y0 };
+        let x0 = fx as u32;
+        let x1 = if x0 + 1 < params.src_w { x0 + 1 } else { x0 };
+
+        let ly = fy - (y0 as f32);
+        let hy = 1.0 - ly;
+        let lx = fx - (x0 as f32);
+        let hx = 1.0 - lx;
+
+        let w00 = hy * hx;
+        let w01 = hy * lx;
+        let w10 = ly * hx;
+        let w11 = ly * lx;
+
+        let ch = params.channels;
+        let sw = params.src_w;
+        let v00 = unsafe { ptx::ldg_v4_f32(params.src_va + (((y0 * sw + x0) * ch + c) as u64) * 4) };
+        let v01 = unsafe { ptx::ldg_v4_f32(params.src_va + (((y0 * sw + x1) * ch + c) as u64) * 4) };
+        let v10 = unsafe { ptx::ldg_v4_f32(params.src_va + (((y1 * sw + x0) * ch + c) as u64) * 4) };
+        let v11 = unsafe { ptx::ldg_v4_f32(params.src_va + (((y1 * sw + x1) * ch + c) as u64) * 4) };
+
+        macro_rules! bilerp1 {
+            ($a:expr, $b:expr, $c:expr, $d:expr) => {{
+                let mut acc = $a * w00;
+                acc = unsafe { ptx::fma_f32($b, w01, acc) };
+                acc = unsafe { ptx::fma_f32($c, w10, acc) };
+                unsafe { ptx::fma_f32($d, w11, acc) }
+            }};
+        }
+
+        let out = (
+            bilerp1!(v00.0, v01.0, v10.0, v11.0),
+            bilerp1!(v00.1, v01.1, v10.1, v11.1),
+            bilerp1!(v00.2, v01.2, v10.2, v11.2),
+            bilerp1!(v00.3, v01.3, v10.3, v11.3),
+        );
+        unsafe { ptx::stg_v4_f32(params.dst_va + (vec_idx as u64) * 16, out) };
+        return;
+    }
+
+    let total = params.dst_h * params.dst_w * params.channels;
+    let idx = unsafe { ptx::ctaid_x() * ptx::ntid_x() + ptx::tid_x() };
+    if idx >= total {
+        return;
+    }
+    let pix = unsafe { ptx::div_u32(idx, params.channels) };
+    let c = unsafe { ptx::rem_u32(idx, params.channels) };
+    let dy = unsafe { ptx::div_u32(pix, params.dst_w) };
+    let dx = unsafe { ptx::rem_u32(pix, params.dst_w) };
+
+    let fy = (((dy as f32) + 0.5) * (params.src_h as f32) * inv_dst_h - 0.5).clamp(0.0, max_sy);
+    let fx = (((dx as f32) + 0.5) * (params.src_w as f32) * inv_dst_w - 0.5).clamp(0.0, max_sx);
+    let y0 = fy as u32;
+    let y1 = if y0 + 1 < params.src_h { y0 + 1 } else { y0 };
+    let x0 = fx as u32;
+    let x1 = if x0 + 1 < params.src_w { x0 + 1 } else { x0 };
+    let ly = fy - (y0 as f32);
+    let hy = 1.0 - ly;
+    let lx = fx - (x0 as f32);
+    let hx = 1.0 - lx;
+
+    let ch = params.channels;
+    let sw = params.src_w;
+    let s00 = unsafe { ptx::ldg_f32(params.src_va + (((y0 * sw + x0) * ch + c) as u64) * 4) };
+    let s01 = unsafe { ptx::ldg_f32(params.src_va + (((y0 * sw + x1) * ch + c) as u64) * 4) };
+    let s10 = unsafe { ptx::ldg_f32(params.src_va + (((y1 * sw + x0) * ch + c) as u64) * 4) };
+    let s11 = unsafe { ptx::ldg_f32(params.src_va + (((y1 * sw + x1) * ch + c) as u64) * 4) };
+    let val = (s00 * hx + s01 * lx) * hy + (s10 * hx + s11 * lx) * ly;
+    unsafe { ptx::stg_f32(params.dst_va + (idx as u64) * 4, val) };
+}
+
+// ============================================================================
+// Kernel 16: Depthwise `3x3` (`stride=1, pad=1, groups=C`) NHWC Conv2d + Bias
+//            Weight layout: `[3, 3, channels]` (`LDG.128` coalesced vector loads).
+// ============================================================================
+#[cfg(target_arch = "nvptx64")]
+#[unsafe(no_mangle)]
+pub unsafe extern "ptx-kernel" fn depthwise_conv3x3_nhwc_kernel(
+    params: DepthwiseConv3x3NhwcParams,
+) {
+    if params.h == 0 || params.w == 0 || params.channels == 0 {
+        return;
+    }
+
+    let h_i = params.h as i32;
+    let w_i = params.w as i32;
+
+    if (params.channels & 3) == 0
+        && ((params.input_va | params.weight_va | params.output_va) & 15) == 0
+        && (params.bias_va == 0 || (params.bias_va & 15) == 0)
+    {
+        let c_vec = params.channels >> 2;
+        let total_vecs = params.h * params.w * c_vec;
+        let vec_idx = unsafe { ptx::ctaid_x() * ptx::ntid_x() + ptx::tid_x() };
+        if vec_idx >= total_vecs {
+            return;
+        }
+
+        let pix = unsafe { ptx::div_u32(vec_idx, c_vec) };
+        let c = unsafe { ptx::rem_u32(vec_idx, c_vec) } * 4;
+        let y = unsafe { ptx::div_u32(pix, params.w) } as i32;
+        let x = unsafe { ptx::rem_u32(pix, params.w) } as i32;
+
+        let (mut acc0, mut acc1, mut acc2, mut acc3) = if params.bias_va != 0 {
+            unsafe { ptx::ldg_v4_f32(params.bias_va + (c as u64) * 4) }
+        } else {
+            (0.0, 0.0, 0.0, 0.0)
+        };
+
+        let mut ky = 0i32;
+        while ky < 3 {
+            let iy = y + ky - 1;
+            if iy >= 0 && iy < h_i {
+                let mut kx = 0i32;
+                while kx < 3 {
+                    let ix = x + kx - 1;
+                    if ix >= 0 && ix < w_i {
+                        let tap = (ky * 3 + kx) as u32;
+                        let in_addr = params.input_va
+                            + ((((iy as u32) * params.w + (ix as u32)) * params.channels + c)
+                                as u64)
+                                * 4;
+                        let w_addr =
+                            params.weight_va + ((tap * params.channels + c) as u64) * 4;
+                        let iv = unsafe { ptx::ldg_v4_f32(in_addr) };
+                        let wv = unsafe { ptx::ldg_v4_f32(w_addr) };
+                        acc0 = unsafe { ptx::fma_f32(iv.0, wv.0, acc0) };
+                        acc1 = unsafe { ptx::fma_f32(iv.1, wv.1, acc1) };
+                        acc2 = unsafe { ptx::fma_f32(iv.2, wv.2, acc2) };
+                        acc3 = unsafe { ptx::fma_f32(iv.3, wv.3, acc3) };
+                    }
+                    kx += 1;
+                }
+            }
+            ky += 1;
+        }
+
+        unsafe { ptx::stg_v4_f32(params.output_va + (vec_idx as u64) * 16, (acc0, acc1, acc2, acc3)) };
+        return;
+    }
+
+    let total = params.h * params.w * params.channels;
+    let idx = unsafe { ptx::ctaid_x() * ptx::ntid_x() + ptx::tid_x() };
+    if idx >= total {
+        return;
+    }
+    let pix = unsafe { ptx::div_u32(idx, params.channels) };
+    let c = unsafe { ptx::rem_u32(idx, params.channels) };
+    let y = unsafe { ptx::div_u32(pix, params.w) } as i32;
+    let x = unsafe { ptx::rem_u32(pix, params.w) } as i32;
+
+    let mut acc = if params.bias_va != 0 {
+        unsafe { ptx::ldg_f32(params.bias_va + (c as u64) * 4) }
+    } else {
+        0.0
+    };
+    let mut ky = 0i32;
+    while ky < 3 {
+        let iy = y + ky - 1;
+        if iy >= 0 && iy < h_i {
+            let mut kx = 0i32;
+            while kx < 3 {
+                let ix = x + kx - 1;
+                if ix >= 0 && ix < w_i {
+                    let tap = (ky * 3 + kx) as u32;
+                    let iv = unsafe {
+                        ptx::ldg_f32(
+                            params.input_va
+                                + ((((iy as u32) * params.w + (ix as u32)) * params.channels + c)
+                                    as u64)
+                                    * 4,
+                        )
+                    };
+                    let wv = unsafe {
+                        ptx::ldg_f32(params.weight_va + ((tap * params.channels + c) as u64) * 4)
+                    };
+                    acc = unsafe { ptx::fma_f32(iv, wv, acc) };
+                }
+                kx += 1;
+            }
+        }
+        ky += 1;
+    }
+    unsafe { ptx::stg_f32(params.output_va + (idx as u64) * 4, acc) };
+}
+
+// ============================================================================
+// Kernel 17: Shared-Memory 64x64 Tiled Segmentation Mask Contraction + Scalar Bias
+//            `out[q, hw] = sum_c query[q, c] * spatial[hw, c] + *bias_va`
+//            Fast path: `blockDim = (16, 16)` (`4x4 = 16` FP32 accumulators/thread).
+// ============================================================================
+#[cfg(target_arch = "nvptx64")]
+#[unsafe(no_mangle)]
+pub unsafe extern "ptx-kernel" fn seg_mask_logits_kernel(params: SegMaskLogitsParams) {
+    let m = params.num_queries;
+    let n = params.spatial_tokens;
+    let k = params.interaction_dim;
+    if m == 0 || n == 0 || k == 0 {
+        return;
+    }
+
+    let bx = unsafe { ptx::ntid_x() };
+    let by = unsafe { ptx::ntid_y() };
+    let scalar_bias = if params.bias_va != 0 {
+        unsafe { ptx::ldg_f32(params.bias_va) }
+    } else {
+        0.0
+    };
+
+    if bx == 16 && by == 16 {
+        let tx = unsafe { ptx::tid_x() }; // 0..15
+        let ty = unsafe { ptx::tid_y() }; // 0..15
+        let tid = ty * 16 + tx; // 0..255
+
+        let tile_m_base = unsafe { ptx::ctaid_y() } * 64;
+        let tile_n_base = unsafe { ptx::ctaid_x() } * 64;
+
+        let load_row = tid >> 2; // 0..63
+        let load_k_off = (tid & 3) * 4; // 0, 4, 8, 12
+        let a_global_row = tile_m_base + load_row;
+        let b_global_row = tile_n_base + load_row;
+        let can_vec4 = (k & 3) == 0 && ((params.query_va | params.spatial_va) & 15) == 0;
+
+        let (mut acc00, mut acc01, mut acc02, mut acc03) = (0.0f32, 0.0f32, 0.0f32, 0.0f32);
+        let (mut acc10, mut acc11, mut acc12, mut acc13) = (0.0f32, 0.0f32, 0.0f32, 0.0f32);
+        let (mut acc20, mut acc21, mut acc22, mut acc23) = (0.0f32, 0.0f32, 0.0f32, 0.0f32);
+        let (mut acc30, mut acc31, mut acc32, mut acc33) = (0.0f32, 0.0f32, 0.0f32, 0.0f32);
+
+        let m_byte_off = ty * 16;
+        let n_byte_off = tx * 16;
+
+        let mut k_tile = 0u32;
+        while k_tile < k {
+            let gk = k_tile + load_k_off;
+            if can_vec4 {
+                let (a0, a1, a2, a3) = if a_global_row < m && gk < k {
+                    unsafe { ptx::ldg_v4_f32(params.query_va + ((a_global_row * k + gk) as u64) * 4) }
+                } else {
+                    (0.0, 0.0, 0.0, 0.0)
+                };
+                let (b0, b1, b2, b3) = if b_global_row < n && gk < k {
+                    unsafe { ptx::ldg_v4_f32(params.spatial_va + ((b_global_row * k + gk) as u64) * 4) }
+                } else {
+                    (0.0, 0.0, 0.0, 0.0)
+                };
+                let k_smem0 = (load_k_off * 68 + load_row) * 4;
+                unsafe {
+                    ptx::smem_a_store_f32(k_smem0, a0);
+                    ptx::smem_a_store_f32(k_smem0 + 272, a1);
+                    ptx::smem_a_store_f32(k_smem0 + 544, a2);
+                    ptx::smem_a_store_f32(k_smem0 + 816, a3);
+                    ptx::smem_b_store_f32(k_smem0, b0);
+                    ptx::smem_b_store_f32(k_smem0 + 272, b1);
+                    ptx::smem_b_store_f32(k_smem0 + 544, b2);
+                    ptx::smem_b_store_f32(k_smem0 + 816, b3);
+                }
+            } else {
+                let mut j = 0u32;
+                while j < 4 {
+                    let kk = gk + j;
+                    let a_val = if a_global_row < m && kk < k {
+                        unsafe { ptx::ldg_f32(params.query_va + ((a_global_row * k + kk) as u64) * 4) }
+                    } else {
+                        0.0
+                    };
+                    let b_val = if b_global_row < n && kk < k {
+                        unsafe { ptx::ldg_f32(params.spatial_va + ((b_global_row * k + kk) as u64) * 4) }
+                    } else {
+                        0.0
+                    };
+                    let dst_off = ((load_k_off + j) * 68 + load_row) * 4;
+                    unsafe {
+                        ptx::smem_a_store_f32(dst_off, a_val);
+                        ptx::smem_b_store_f32(dst_off, b_val);
+                    }
+                    j += 1;
+                }
+            }
+
+            unsafe { ptx::bar_sync_0() };
+
+            macro_rules! mask_step {
+                ($t:expr) => {{
+                    let row_off: u32 = ($t * 272) + m_byte_off;
+                    let col_off: u32 = ($t * 272) + n_byte_off;
+                    let (a0, a1, a2, a3) = unsafe { ptx::smem_a_load_v4(row_off) };
+                    let (b0, b1, b2, b3) = unsafe { ptx::smem_b_load_v4(col_off) };
+                    acc00 = unsafe { ptx::fma_f32(a0, b0, acc00) };
+                    acc01 = unsafe { ptx::fma_f32(a0, b1, acc01) };
+                    acc02 = unsafe { ptx::fma_f32(a0, b2, acc02) };
+                    acc03 = unsafe { ptx::fma_f32(a0, b3, acc03) };
+                    acc10 = unsafe { ptx::fma_f32(a1, b0, acc10) };
+                    acc11 = unsafe { ptx::fma_f32(a1, b1, acc11) };
+                    acc12 = unsafe { ptx::fma_f32(a1, b2, acc12) };
+                    acc13 = unsafe { ptx::fma_f32(a1, b3, acc13) };
+                    acc20 = unsafe { ptx::fma_f32(a2, b0, acc20) };
+                    acc21 = unsafe { ptx::fma_f32(a2, b1, acc21) };
+                    acc22 = unsafe { ptx::fma_f32(a2, b2, acc22) };
+                    acc23 = unsafe { ptx::fma_f32(a2, b3, acc23) };
+                    acc30 = unsafe { ptx::fma_f32(a3, b0, acc30) };
+                    acc31 = unsafe { ptx::fma_f32(a3, b1, acc31) };
+                    acc32 = unsafe { ptx::fma_f32(a3, b2, acc32) };
+                    acc33 = unsafe { ptx::fma_f32(a3, b3, acc33) };
+                }};
+            }
+
+            mask_step!(0);
+            mask_step!(1);
+            mask_step!(2);
+            mask_step!(3);
+            mask_step!(4);
+            mask_step!(5);
+            mask_step!(6);
+            mask_step!(7);
+            mask_step!(8);
+            mask_step!(9);
+            mask_step!(10);
+            mask_step!(11);
+            mask_step!(12);
+            mask_step!(13);
+            mask_step!(14);
+            mask_step!(15);
+
+            unsafe { ptx::bar_sync_0() };
+            k_tile += 16;
+        }
+
+        let row_base = tile_m_base + ty * 4;
+        let col_base = tile_n_base + tx * 4;
+        let can_vec_out = col_base + 3 < n && (n & 3) == 0 && (params.out_va & 15) == 0;
+        if can_vec_out {
+            macro_rules! store_mask_v4 {
+                ($r_off:expr, $v0:expr, $v1:expr, $v2:expr, $v3:expr) => {{
+                    let row = row_base + $r_off;
+                    if row < m {
+                        unsafe {
+                            ptx::stg_v4_f32(
+                                params.out_va + ((row * n + col_base) as u64) * 4,
+                                (
+                                    $v0 + scalar_bias,
+                                    $v1 + scalar_bias,
+                                    $v2 + scalar_bias,
+                                    $v3 + scalar_bias,
+                                ),
+                            );
+                        }
+                    }
+                }};
+            }
+            store_mask_v4!(0, acc00, acc01, acc02, acc03);
+            store_mask_v4!(1, acc10, acc11, acc12, acc13);
+            store_mask_v4!(2, acc20, acc21, acc22, acc23);
+            store_mask_v4!(3, acc30, acc31, acc32, acc33);
+            return;
+        }
+
+        macro_rules! store_mask_cell {
+            ($r_off:expr, $c_off:expr, $acc:expr) => {{
+                let row = row_base + $r_off;
+                let col = col_base + $c_off;
+                if row < m && col < n {
+                    unsafe {
+                        ptx::stg_f32(params.out_va + ((row * n + col) as u64) * 4, $acc + scalar_bias);
+                    }
+                }
+            }};
+        }
+        store_mask_cell!(0, 0, acc00);
+        store_mask_cell!(0, 1, acc01);
+        store_mask_cell!(0, 2, acc02);
+        store_mask_cell!(0, 3, acc03);
+        store_mask_cell!(1, 0, acc10);
+        store_mask_cell!(1, 1, acc11);
+        store_mask_cell!(1, 2, acc12);
+        store_mask_cell!(1, 3, acc13);
+        store_mask_cell!(2, 0, acc20);
+        store_mask_cell!(2, 1, acc21);
+        store_mask_cell!(2, 2, acc22);
+        store_mask_cell!(2, 3, acc23);
+        store_mask_cell!(3, 0, acc30);
+        store_mask_cell!(3, 1, acc31);
+        store_mask_cell!(3, 2, acc32);
+        store_mask_cell!(3, 3, acc33);
+        return;
+    }
+
+    let col = unsafe { ptx::ctaid_x() * bx + ptx::tid_x() };
+    let row = unsafe { ptx::ctaid_y() * by + ptx::tid_y() };
+    if row >= m || col >= n {
+        return;
+    }
+    let a_row = params.query_va + ((row * k) as u64) * 4;
+    let b_row = params.spatial_va + ((col * k) as u64) * 4;
+    let mut acc = scalar_bias;
+    let mut kk = 0u32;
+    while kk < k {
+        let off = (kk as u64) * 4;
+        acc = unsafe { ptx::fma_f32(ptx::ldg_f32(a_row + off), ptx::ldg_f32(b_row + off), acc) };
+        kk += 1;
+    }
+    unsafe { ptx::stg_f32(params.out_va + ((row * n + col) as u64) * 4, acc) };
 }

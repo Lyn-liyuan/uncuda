@@ -72,6 +72,9 @@ flowchart LR
    - `dinov2_flash_attn_kernel`：Online-Softmax 分块缩放点积注意力核函数，避免显式物化 `N×N` 注意力矩阵，大幅压缩 4GB 边缘设备带宽消耗。
    - `ms_deform_attn_sampling_kernel`：RF-DETR 浅层 Decoder 的核心算子——根据 Query 预测的 2D 参考点与采样偏移，在多尺度特征金字塔上执行硬件友好型双线性插值与注意力加权聚合。
    - `topk_decode_postproc_kernel`：RF-DETR 无 NMS（端到端二分图匹配架构）尾层算子——对 Decoder Query Logits 计算 Sigmoid 置信度与 `[cx, cy, w, h]` 边界框解码，选出固定长度 `Top-K` 目标直接写入统一物理内存 `TopKOutputPage`，并原子更新帧序号。
+   - `bilinear_upsample_nhwc_kernel`、`depthwise_conv3x3_nhwc_kernel` 与 `seg_mask_logits_kernel`：RF-DETR-Seg 实例分割头（Stage 7）专用裸 SASS 算子，基于 `LDG.128`/`STG.128` 向量化 NHWC 双线性上采样、`[3, 3, C]` 128-bit 合并访问 Depthwise ConvNeXt 块与 `64×64` 共享内存分块 Query-Spatial 掩码张量收缩，在同一条静态 Pushbuffer 内一次性输出全图实例分割掩码 Logits。
+   - `two_stage_topk_gather_kernel`：支持高达 `48×48 = 2304` 空间 Token 网格的并行两阶段 Proposal 打分与 32-lane Warp Argmax 锦标赛选取（覆盖 `Nano` / `Small` / `Medium` / `Base` 及 `Seg` 全系列分辨率）。
+   - `bilinear_upsample_nhwc_kernel` / `depthwise_conv3x3_nhwc_kernel` / `seg_mask_logits_kernel`：`RF-DETR-Seg` 实例分割头（Stage 7）专属 `LDG.128`/`STG.128` 向量化双线性特征上采样、`[3, 3, C]` 合并访存 Depthwise `3×3` 卷积及 `64×64` 共享内存分块掩码收缩点积核函数，配合跨分支 Arena 内存复用在同一条静态 Pushbuffer 内一次性产出掩码 Logits。
 3. **纯 Rust 裸 SASS 剥离器 (`crates/rfdetr-sass-pack/build.rs`)**：
    - 自动驱动 `rustc --target nvptx64-nvidia-cuda -O` -> `ptxas -O3 -v` -> 纯 Rust ELF64 Cubin 解析器：
      - 解析 `.nv.info` 中的 `EIATTR_REGCOUNT`、`SHT_PROGBITS` `.nv.shared.<kernel>` 大小、`.nv.info.<kernel>` 中的 `EIATTR_PARAM_CBANK` / `EIATTR_CBANK_PARAM_SIZE`；

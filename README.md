@@ -10,7 +10,7 @@
 [![License: Apache-2.0](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](LICENSE)
 [![Language: 100% Rust](https://img.shields.io/badge/Rust-100%25_%23!%5Bno__std%5D_%2B_musl-orange.svg)](Cargo.toml)
 [![CUDA Runtime: 0 Bytes](https://img.shields.io/badge/Userspace_CUDA-0_Bytes-brightgreen.svg)](#benchmark-showdown-uncuda-vs-official-nvidia-cuda--tensorrt)
-[![Binary Size: 793 KiB](https://img.shields.io/badge/Static_ELF-793_KiB-blueviolet.svg)](#quick-start)
+[![Binary Size: 826 KiB](https://img.shields.io/badge/Static_ELF-826_KiB-blueviolet.svg)](#quick-start)
 
 **English** | **[简体中文](README_CN.md)**
 
@@ -18,13 +18,24 @@
 
 ---
 
-What happens when you rip out the entire **1.2 GB** userspace NVIDIA CUDA runtime, `cuBLAS`, `cuDNN`, `TensorRT`, and even `libc` — and drive an NVIDIA GPU directly from a **`793 KiB`** pure-Rust static binary via raw ARM64 `svc #0` syscalls, `/dev/nvmap` + `/dev/nvgpu` kernel `ioctl`s, `QMD` hardware descriptors, a single static `GPFIFO` pushbuffer, and stripped bare **SASS** machine code?
+What happens when you rip out the entire **1.2 GB** userspace NVIDIA CUDA runtime, `cuBLAS`, `cuDNN`, `TensorRT`, and even `libc` — and drive an NVIDIA GPU directly from an **`826 KiB`** pure-Rust static binary via raw ARM64 `svc #0` syscalls, `/dev/nvmap` + `/dev/nvgpu` kernel `ioctl`s, `QMD` hardware descriptors, a single static `GPFIFO` pushbuffer, and stripped bare **SASS** machine code?
 
-**It runs `1.26×–1.29×` faster than NVIDIA's official `cuBLAS + cuDNN` and `TensorRT 8.2`, boots in `0.71 s`, matches PyTorch FP32 Golden boxes to `IoU > 0.9997`, and uses `15×–21×` less physical RAM (`66 MiB` vs `1,006–1,379 MiB`).**
+**It runs `1.26×–1.29×` faster than NVIDIA's official `cuBLAS + cuDNN` and `TensorRT 8.2`, boots in `0.71 s`, matches PyTorch FP32 Golden boxes & instance segmentation masks (`Box IoU > 0.999`, `Mask IoU > 0.999`, `99.996%` pixel accuracy), and runs the entire `RF-DETR` (`Nano` / `Small` / `Medium`) & `RF-DETR-Seg` (`Seg-Nano` / `Seg-Small` / `Seg-Medium`) model family inside just `64–114 MiB` of unified RAM on a 4 GiB Jetson Nano.**
 
 <div align="center">
-  <img src="assets/rfdetr_gm20b_detected.jpg" alt="Uncuda Zero-CUDA RF-DETR Real-Silicon Detection on NVIDIA GM20B" width="640" />
-  <p><em>Actual output produced on NVIDIA GM20B (<code>sm_53</code>) under <code>env -i ./uncuda detect</code> with <strong>zero dynamic libraries</strong> loaded (<code>PERSON 95.1%</code> IoU=0.999772, <code>SKIS 80.8%</code> IoU=0.999777 vs official PyTorch FP32).</em></p>
+  <table>
+    <tr>
+      <td align="center">
+        <img src="assets/rfdetr_gm20b_detected.jpg" alt="Uncuda Zero-CUDA RF-DETR Detection on NVIDIA GM20B" width="420" /><br/>
+        <sub><b>Object Detection (<code>RF-DETR Nano/Small/Medium</code>)</b><br/><code>PERSON 95.1%</code> (IoU=0.9998), <code>SKIS 80.8%</code> (IoU=0.9998)</sub>
+      </td>
+      <td align="center">
+        <img src="assets/rfdetr_seg_gm20b_segmented.jpg" alt="Uncuda Zero-CUDA RF-DETR-Seg Instance Segmentation on NVIDIA GM20B" width="420" /><br/>
+        <sub><b>Instance Segmentation (<code>RF-DETR-Seg Nano/Small/Medium</code>)</b><br/><code>PERSON 95.5%</code> (MaskIoU=0.9996), <code>SKIS 84.2%</code> (MaskIoU=0.9964)</sub>
+      </td>
+    </tr>
+  </table>
+  <p><em>Actual outputs produced on NVIDIA Jetson Nano (<code>GM20B sm_53</code>, 4 GiB) under <code>env -i ./uncuda detect / segment</code> with <strong>zero dynamic libraries</strong> loaded.</em></p>
 </div>
 
 ```text
@@ -76,6 +87,19 @@ All measurements were taken sequentially with exclusive GPU access on the exact 
 | **6. Detection Heads + NMS-Free Top-K** | **`3.21 ms`** | `3.33 ms` | **`-0.12 ms`** | Full IEEE-754 `FP32` heads preserve exact confidence scores & box coordinates |
 | **Total End-to-End GPU Time** | **`205.56 ms`** *(Wall `205.10 ms`)* | **`257.48 ms`** *(Wall `258.37 ms`)* | **`-53.27 ms` (`1.26×`)** | **1 kernel `ioctl` per frame vs. ~260+ userspace CUDA driver launches** |
 
+### 3. Full `RF-DETR` & `RF-DETR-Seg` Model Zoo on `4 GiB` Jetson Nano (`GM20B sm_53`)
+
+Every variant below executes end-to-end inside **1 single static GPFIFO Pushbuffer kickoff** under `env -i` (`0` `.so` libraries) on the `4 GiB` Jetson Nano (`warmup=3, iters=10`), verified directly against official PyTorch FP32 Golden outputs:
+
+| Model Variant | Resolution & Architecture | Static Pushbuffer | Packed Weights + Arena | **Total Live `nvmap` RAM**<br>*(% of 4 GiB Board)* | Steady-State Latency (`p50` / `mean`) | PyTorch FP32 Parity<br>(`Top-0` / `Top-1`) |
+|---|---|---|---|---|---|---|
+| **`rf-detr-nano`**<br>*(Detection)* | `384×384` (`patch=16, win=2`)<br>`12L` Enc · `2L` Dec · `300` Q | `158` QMDs<br>(`6.33 KiB`) | `52.07` + `10.17 MiB` | **`64.08 MiB`** (`1.56%`)<br>*(`VmHWM = 65.74 MiB`)* | **`205.22`** / `205.27 ms`<br>(`4.87 FPS`) | Box IoU: **`0.9998`** / **`0.9998`** |
+| **`rf-detr-small`**<br>*(Detection)* | `512×512` (`patch=16, win=2`)<br>`12L` Enc · `3L` Dec · `300` Q | `175` QMDs<br>(`7.00 KiB`) | `55.56` + `18.05 MiB` | **`75.45 MiB`** (`1.84%`)<br>*(`VmHWM = 77.13 MiB`)* | **`395.85`** / `395.76 ms`<br>(`2.53 FPS`) | Box IoU: **`0.9995`** / **`0.9972`** |
+| **`rf-detr-medium`**<br>*(Detection)* | `576×576` (`patch=16, win=2`)<br>`12L` Enc · `4L` Dec · `300` Q | `192` QMDs<br>(`7.66 KiB`) | `58.79` + `22.83 MiB` | **`83.52 MiB`** (`2.04%`)<br>*(`VmHWM = 85.21 MiB`)* | **`532.17`** / `531.98 ms`<br>(`1.88 FPS`) | Box IoU: **`0.9998`** / **`0.9985`** |
+| **`rf-detr-seg-nano`**<br>*(Instance Seg)* | `312×312` (`patch=12, win=1`)<br>`4L` Dec · `4B` Seg (`78×78` mask) | `211` QMDs<br>(`8.40 KiB`) | `59.25` + `25.25 MiB` | **`86.33 MiB`** (`2.11%`)<br>*(`VmHWM = 88.02 MiB`)* | **`331.46`** / `331.45 ms`<br>(`3.02 FPS`) | Box IoU: **`0.9989`** / **`0.9863`**<br>Mask IoU: **`0.9990`** / **`0.9830`** (`99.99%` px) |
+| **`rf-detr-seg-small`**<br>*(Instance Seg)* | `384×384` (`patch=12, win=2`)<br>`4L` Dec · `4B` Seg (`96×96` mask) | `211` QMDs<br>(`8.40 KiB`) | `59.75` + `37.66 MiB` | **`99.33 MiB`** (`2.43%`)<br>*(`VmHWM = 101.02 MiB`)* | **`445.53`** / `445.51 ms`<br>(`2.24 FPS`) | Box IoU: **`0.9991`** / **`0.9961`**<br>Mask IoU: **`0.9996`** / **`0.9964`** (`99.996%` px) |
+| **`rf-detr-seg-medium`**<br>*(Instance Seg)* | `432×432` (`patch=12, win=2`)<br>`5L` Dec · `5B` Seg (`108×108` mask) | `231` QMDs<br>(`9.18 KiB`) | `63.22` + `48.50 MiB` | **`113.58 MiB`** (`2.77%`)<br>*(`VmHWM = 115.29 MiB`)* | **`631.55`** / `631.56 ms`<br>(`1.58 FPS`) | Box IoU: **`0.9981`** / **`0.9898`**<br>Mask IoU: **`0.9992`** / **`0.9853`** (`99.99%` px) |
+
 ---
 
 ## How Uncuda Works
@@ -85,7 +109,7 @@ flowchart LR
     subgraph RUST["1. Build-Time: Pure Rust -> Bare SASS"]
         K["#![no_std] Rust + Inline PTX 6.5<br/>(crates/rfdetr-kernels)"] --> PTX["rustc --target nvptx64-nvidia-cuda<br/>+ ptxas -O3"]
         PTX --> ELF["Pure-Rust Cubin ELF Stripper<br/>(0 objcopy / 0 CUDA SDK at runtime)"]
-        ELF --> BLOB["include_bytes!() Bare .sass + c[0x2]<br/>(< 96 KiB total machine code)"]
+        ELF --> BLOB["include_bytes!() 18 Bare .sass + c[0x2]<br/>(Zero runtime CUDA SDK)"]
     end
 
     subgraph HAL["2. Init-Time: Zero-libc Kernel UAPI (svc #0)"]
@@ -113,7 +137,7 @@ Instead of linking `libcuda.so`, `libcudart.so`, or even `libc`, [`crates/tegra-
 - **`BR=64 × BC=16` `f16`-SMEM FlashAttention-2**: Holds `4` queries/thread in registers, packs `Q` and `K` tiles as `f16x2` in shared memory for `HFMA2` `QK^T`, and runs full `FP32` online-rescaled Softmax + `PV`, cutting global `K/V` memory traffic in half (`68.49 ms -> 50.16 ms`).
 
 ### 3. Why Uncuda Uses Only `66.00 MiB` Total Physical RAM (`15×–21×` Smaller)
-- **Eliminating the `~800 MiB–1.1 GiB` CUDA Library Fatbin Tax**: Calling `cublasCreate()` + `cudnnCreate()` + `createInferRuntime()` decompresses thousands of multi-arch SASS fatbins and host module tables into private process anonymous memory (`RssAnon = 675–1,015 MiB` + `RssFile = 279–400 MiB`). Uncuda embeds **only the 15 bare-SASS kernels it actually executes (`< 96 KiB`)**; process `RssAnon` is **`0.94 MiB`**.
+- **Eliminating the `~800 MiB–1.1 GiB` CUDA Library Fatbin Tax**: Calling `cublasCreate()` + `cudnnCreate()` + `createInferRuntime()` decompresses thousands of multi-arch SASS fatbins and host module tables into private process anonymous memory (`RssAnon = 675–1,015 MiB` + `RssFile = 279–400 MiB`). Uncuda embeds **only the 18 bare-SASS kernels it actually executes**; process `RssAnon` is **`< 1.0 MiB`**.
 - **Single-Slab Streaming QKV Fusion + ARMv8 NEON Tile Packing (`122.7 -> 52.07 MiB`)**: [`weights.rs`](crates/uncuda/src/weights.rs) streams `.rfdw` tensors through a reusable `~1.7 MiB` scratch buffer (dropped immediately after load), fuses 12-layer DINOv2 Q/K/V weights on the fly, and hardware-converts weights via ARMv8 NEON `vcvt_f16_f32` (`fcvtn`) in `363.68 ms` with **zero transient `nvmap` spike** (`nvmap_peak == nvmap_live == 64.08 MiB`).
 - **Topological Liveness Arena Reuse (`28.32 -> 10.17 MiB`)**: Stem `im2col`, DINOv2 ping-pong hidden states, `C2f` bottleneck activations, and Deformable Decoder scratch buffers alias across disjoint execution stages inside a single **`10.17 MiB`** `nvmap` buffer.
 
@@ -157,28 +181,31 @@ Verified stripped bare-SASS binaries for `sm_53` are checked into [`crates/rfdet
 # Run offline unit tests (QMD v01.07 bitfields, VA allocator, ELF SASS stripper, NEON f16 tile packer, RTSP)
 cargo test --workspace
 
-# Cross-compile the 793 KiB 100% static Zero-CUDA ARM64 binary (uses rust-lld, zero C cross-compiler needed)
+# Cross-compile the 826 KiB 100% static Zero-CUDA ARM64 binary (uses rust-lld, zero C cross-compiler needed)
 rustup target add aarch64-unknown-linux-musl
 cargo build --release --target aarch64-unknown-linux-musl -p uncuda
 ```
 
 *(Optional)* If you modify GPU kernels in [`crates/rfdetr-kernels`](crates/rfdetr-kernels), `build.rs` automatically recompiles `#![no_std]` Rust -> PTX -> bare SASS using either a local `PTXAS=/path/to/ptxas` or a target board over SSH (`UNCUDA_PTXAS_SSH=user@jetson-host`).
 
-### 2. Export `.rfdw` Flat Weights & Run on Real Silicon
+### 2. Export `.rfdw` Flat Weights (Detection & Instance Segmentation) & Run on Real Silicon
 
 ```bash
-# Export official RF-DETR Nano weights (.rfdw v2) and optional PyTorch FP32 Golden verification bundle
-python3 tools/export_rfdw.py --variant nano --out weights/rf-detr-nano.rfdw \
-  --verify-image path/to/image.jpg --verify-out outputs
+# Export any RF-DETR detection (nano / small / medium) or instance segmentation (seg-nano / seg-small / seg-medium) model:
+python3 tools/export_rfdw.py --variant small --out weights/rf-detr-small.rfdw \
+  --verify-image path/to/image.jpg --verify-out outputs/small
+
+python3 tools/export_rfdw.py --variant seg-small --out weights/rf-detr-seg-small.rfdw \
+  --verify-image path/to/image.jpg --verify-out outputs/seg-small
 
 # One-command static ELF audit (`ldd` + `env -i`) & end-to-end GPU inference on your Jetson board
 ./scripts/deploy_and_verify.sh user@jetson-host
 
-# Or run directly on the target device with empty environment (`env -i`) and hardware 64-bit PTIMER profiling:
-env -i ./uncuda detect \
-  --weights rf-detr-nano.rfdw \
+# Or run detection / instance segmentation directly on the target device under empty environment (`env -i`):
+env -i ./uncuda segment \
+  --weights rf-detr-seg-small.rfdw \
   --image input.ppm \
-  --out detected.png \
+  --out segmented.png \
   --golden pytorch_golden.json \
   --warmup 3 --iters 10 --profile
 ```
@@ -198,7 +225,7 @@ WITH_TRT=1 RFDETR_ONNX=/tmp/rfdetr_trt82_onnx/rfdetr-nano.onnx ./scripts/bench_o
 
 ## Roadmap
 
-- [x] **RF-DETR (`rf-detr-nano`) End-to-End Bare-SASS Engine (`GM20B sm_53`)** — 158-QMD single static `GPFIFO` pushbuffer, double-buffered `HFMA2` + `K_SEG=64` FP32 master accumulation, `BR=64` FlashAttention-2, `205.10 ms` (`1.26×–1.29×` faster than `cuBLAS`/`TensorRT 8.2`), `66.00 MiB` total RAM.
+- [x] **RF-DETR (`Nano` / `Small` / `Medium`) & RF-DETR-Seg (`Seg-Nano` / `Seg-Small` / `Seg-Medium`) Bare-SASS Engine (`GM20B sm_53`)** — 158–231 QMD single static `GPFIFO` pushbuffer, double-buffered `HFMA2` + `K_SEG=64` FP32 master accumulation, `BR=64` FlashAttention-2, vectorized `LDG.128` bilinear feature upsample / `3×3` depthwise conv / tiled mask contraction, `64–114 MiB` total `nvmap` RAM on a 4 GiB Jetson Nano.
 - [ ] **YOLO12 Bare-SASS Static Pushbuffer Support** — End-to-end Zero-CUDA bare-SASS execution for attention-centric real-time **YOLO12** (`Area Attention` + `R-ELAN` fused kernels + NMS-free / hardware Top-K post-processing).
 - [ ] **Datacenter PCIe GPUs: NVIDIA Tesla V100 (`GV100 sm_70`)** — Direct Linux `nvidia.ko` / `nvidia-uvm` Resource Manager (`RM`) `ioctl` channel & HBM2 VA management, `QMD v02` descriptors, and bare-SASS Volta Tensor Core (`HMMA.884.F32.F32`) matrix kernels without userspace CUDA.
 - [ ] **Next-Gen Tegra SoCs (`GV11B sm_72` Xavier & `GA10B sm_87` Orin)** — L4T R36 `/dev/nvgpu/igpu0/*` `USERMODE_SUBMIT` MMIO doorbell submission (0 kernel syscalls per frame!) and Ampere Tensor Core (`mma.sync.aligned.m16n8k16`) bare-SASS packs.

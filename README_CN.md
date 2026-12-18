@@ -10,7 +10,7 @@
 [![License: Apache-2.0](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](LICENSE)
 [![Language: 100% Rust](https://img.shields.io/badge/Rust-100%25_%23!%5Bno__std%5D_%2B_musl-orange.svg)](Cargo.toml)
 [![CUDA Runtime: 0 Bytes](https://img.shields.io/badge/Userspace_CUDA-0_Bytes-brightgreen.svg)](#实机五栈硬核对比uncuda-vs-官方-nvidia-cuda--tensorrt)
-[![Binary Size: 793 KiB](https://img.shields.io/badge/Static_ELF-793_KiB-blueviolet.svg)](#快速上手)
+[![Binary Size: 826 KiB](https://img.shields.io/badge/Static_ELF-826_KiB-blueviolet.svg)](#快速上手)
 
 **[English](README.md)** | **简体中文**
 
@@ -18,13 +18,24 @@
 
 ---
 
-如果彻底剥离高达 **1.2 GB** 的用户态 NVIDIA CUDA Runtime、`cuBLAS`、`cuDNN`、`TensorRT` 乃至 C 标准库 `libc`——仅凭单个 **`793 KiB`** 的 100% 纯 Rust 静态二进制文件，通过原生 ARM64 `svc #0` 系统调用直驱 `/dev/nvmap` 与 `/dev/nvgpu` 内核 `ioctl`、手写 `QMD` 硬件启动描述符、单条静态 `GPFIFO` Pushbuffer 与剥离 ELF 外壳的裸 **SASS** 机器码直接驾驭 GPU，会发生什么？
+如果彻底剥离高达 **1.2 GB** 的用户态 NVIDIA CUDA Runtime、`cuBLAS`、`cuDNN`、`TensorRT` 乃至 C 标准库 `libc`——仅凭单个 **`826 KiB`** 的 100% 纯 Rust 静态二进制文件，通过原生 ARM64 `svc #0` 系统调用直驱 `/dev/nvmap` 与 `/dev/nvgpu` 内核 `ioctl`、手写 `QMD` 硬件启动描述符、单条静态 `GPFIFO` Pushbuffer 与剥离 ELF 外壳的裸 **SASS** 机器码直接驾驭 GPU，会发生什么？
 
-**实机测速证明：它不仅跑通了完整的端到端 Transformer 目标检测大模型（RF-DETR），而且单帧速度比 NVIDIA 官方 `cuBLAS + cuDNN` 和 `TensorRT 8.2` 快 `1.26× ~ 1.29×`（`205.10 ms` vs `258.37 ~ 264.82 ms`），冷启动仅 `0.71 s`，检测框与官方 PyTorch FP32 对齐 `IoU > 0.9997`，端到端总物理内存更是直降 `15× ~ 21×`（仅占 `66.00 MiB`，对比官方栈 `1,006 ~ 1,379 MiB`）！**
+**实机测速证明：它不仅在 4 GiB Jetson Nano 上全链路跑通了 `RF-DETR` 目标检测（`Nano` / `Small` / `Medium`）与 `RF-DETR-Seg` 实例分割（`Seg-Nano` / `Seg-Small` / `Seg-Medium`）全系列大模型，单帧速度比 NVIDIA 官方 `cuBLAS + cuDNN` 和 `TensorRT 8.2` 快 `1.26× ~ 1.29×`，检测框与像素级分割掩码对齐官方 PyTorch FP32 Golden `Box IoU > 0.999`、`Mask IoU > 0.999`（像素一致率 `99.996%`），端到端总 `nvmap` 显存/物理内存仅占 `64 ~ 114 MiB`！**
 
 <div align="center">
-  <img src="assets/rfdetr_gm20b_detected.jpg" alt="Uncuda 零 CUDA RF-DETR 实机检测效果图 (GM20B)" width="640" />
-  <p><em>NVIDIA GM20B (<code>sm_53</code>) 真机在 <code>env -i ./uncuda detect</code> 零动态库环境下实测产出的检测结果（<code>PERSON 95.1%</code> IoU=0.999772，<code>SKIS 80.8%</code> IoU=0.999777，对齐官方 PyTorch FP32 Golden）。</em></p>
+  <table>
+    <tr>
+      <td align="center">
+        <img src="assets/rfdetr_gm20b_detected.jpg" alt="Uncuda 零 CUDA RF-DETR 实机检测效果图 (GM20B)" width="420" /><br/>
+        <sub><b>目标检测 (<code>RF-DETR Nano/Small/Medium</code>)</b><br/><code>PERSON 95.1%</code> (IoU=0.9998), <code>SKIS 80.8%</code> (IoU=0.9998)</sub>
+      </td>
+      <td align="center">
+        <img src="assets/rfdetr_seg_gm20b_segmented.jpg" alt="Uncuda 零 CUDA RF-DETR-Seg 实机实例分割效果图 (GM20B)" width="420" /><br/>
+        <sub><b>实例分割 (<code>RF-DETR-Seg Nano/Small/Medium</code>)</b><br/><code>PERSON 95.5%</code> (MaskIoU=0.9996), <code>SKIS 84.2%</code> (MaskIoU=0.9964)</sub>
+      </td>
+    </tr>
+  </table>
+  <p><em>NVIDIA Jetson Nano (<code>GM20B sm_53</code>, 4 GiB) 真机在 <code>env -i ./uncuda detect / segment</code> 零动态库环境下实测产出的检测与像素级实例分割结果。</em></p>
 </div>
 
 ```text
@@ -64,6 +75,19 @@ $ env -i ./uncuda detect --weights rf-detr-nano.rfdw --image input.ppm --out det
 
 > 完整分阶段硬件 `PTIMER` 硅片剖析、统一内存分项核算及 2,400 行原生 C++ 官方 CUDA/TensorRT 对照基准源码详见 [`docs/CUDA_BENCHMARK.md`](docs/CUDA_BENCHMARK.md) 与 [`tools/cuda_official_bench.cu`](tools/cuda_official_bench.cu)。
 
+### 2. Jetson Nano (`4 GiB`, `GM20B sm_53`) 全系列检测与实例分割实机评测矩阵
+
+以下全部 6 款模型均在 `env -i` 零动态库环境下，通过 **单次静态 GPFIFO Pushbuffer Kickoff** 完成端到端推理与官方 PyTorch FP32 Golden 精度核验（`warmup=3, iters=10`）：
+
+| 模型变体 | 分辨率与结构配置 | 静态图规模 | 打包权重 + 激活 Arena | **常驻 `nvmap` 统一内存**<br>*(占 4 GiB 整板比例)* | 单帧稳态耗时 (`p50` / `mean`) | PyTorch FP32 Golden 对齐<br>(`Top-0` / `Top-1`) |
+|---|---|---|---|---|---|---|
+| **`rf-detr-nano`**<br>*(目标检测)* | `384×384` (`patch=16, win=2`)<br>`12L` Enc · `2L` Dec · `300` Q | `158` QMDs<br>(`6.33 KiB`) | `52.07` + `10.17 MiB` | **`64.08 MiB`** (`1.56%`)<br>*(`VmHWM = 65.74 MiB`)* | **`205.22`** / `205.27 ms`<br>(`4.87 FPS`) | Box IoU: **`0.9998`** / **`0.9998`** |
+| **`rf-detr-small`**<br>*(目标检测)* | `512×512` (`patch=16, win=2`)<br>`12L` Enc · `3L` Dec · `300` Q | `175` QMDs<br>(`7.00 KiB`) | `55.56` + `18.05 MiB` | **`75.45 MiB`** (`1.84%`)<br>*(`VmHWM = 77.13 MiB`)* | **`395.85`** / `395.76 ms`<br>(`2.53 FPS`) | Box IoU: **`0.9995`** / **`0.9972`** |
+| **`rf-detr-medium`**<br>*(目标检测)* | `576×576` (`patch=16, win=2`)<br>`12L` Enc · `4L` Dec · `300` Q | `192` QMDs<br>(`7.66 KiB`) | `58.79` + `22.83 MiB` | **`83.52 MiB`** (`2.04%`)<br>*(`VmHWM = 85.21 MiB`)* | **`532.17`** / `531.98 ms`<br>(`1.88 FPS`) | Box IoU: **`0.9998`** / **`0.9985`** |
+| **`rf-detr-seg-nano`**<br>*(实例分割)* | `312×312` (`patch=12, win=1`)<br>`4L` Dec · `4B` Seg (`78×78` mask) | `211` QMDs<br>(`8.40 KiB`) | `59.25` + `25.25 MiB` | **`86.33 MiB`** (`2.11%`)<br>*(`VmHWM = 88.02 MiB`)* | **`331.46`** / `331.45 ms`<br>(`3.02 FPS`) | Box IoU: **`0.9989`** / **`0.9863`**<br>Mask IoU: **`0.9990`** / **`0.9830`** (`99.99%` px) |
+| **`rf-detr-seg-small`**<br>*(实例分割)* | `384×384` (`patch=12, win=2`)<br>`4L` Dec · `4B` Seg (`96×96` mask) | `211` QMDs<br>(`8.40 KiB`) | `59.75` + `37.66 MiB` | **`99.33 MiB`** (`2.43%`)<br>*(`VmHWM = 101.02 MiB`)* | **`445.53`** / `445.51 ms`<br>(`2.24 FPS`) | Box IoU: **`0.9991`** / **`0.9961`**<br>Mask IoU: **`0.9996`** / **`0.9964`** (`99.996%` px) |
+| **`rf-detr-seg-medium`**<br>*(实例分割)* | `432×432` (`patch=12, win=2`)<br>`5L` Dec · `5B` Seg (`108×108` mask) | `231` QMDs<br>(`9.18 KiB`) | `63.22` + `48.50 MiB` | **`113.58 MiB`** (`2.77%`)<br>*(`VmHWM = 115.29 MiB`)* | **`631.55`** / `631.56 ms`<br>(`1.58 FPS`) | Box IoU: **`0.9981`** / **`0.9898`**<br>Mask IoU: **`0.9992`** / **`0.9853`** (`99.99%` px) |
+
 ---
 
 ## 核心架构与反超原理
@@ -73,7 +97,7 @@ flowchart LR
     subgraph RUST["1. 构建期：纯 Rust -> 剥离裸 SASS"]
         K["#![no_std] Rust + 内联 PTX 6.5<br/>(crates/rfdetr-kernels)"] --> PTX["rustc --target nvptx64-nvidia-cuda<br/>+ ptxas -O3"]
         PTX --> ELF["纯 Rust Cubin ELF 剥离器<br/>(运行期 0 CUDA SDK 依赖)"]
-        ELF --> BLOB["include_bytes!() 裸 .sass + c[0x2]<br/>(全网 15 个核总计 < 96 KiB)"]
+        ELF --> BLOB["include_bytes!() 18 个裸 .sass + c[0x2]<br/>(运行期 0 CUDA SDK 依赖)"]
     end
 
     subgraph HAL["2. 启动期：零 libc 内核直通 (svc #0)"]
@@ -115,14 +139,20 @@ cargo test --workspace
 rustup target add aarch64-unknown-linux-musl
 cargo build --release --target aarch64-unknown-linux-musl -p uncuda
 
-# 2. 导出官方 RF-DETR 扁平权重 (.rfdw v2) 与 PyTorch FP32 Golden 校验包
-python3 tools/export_rfdw.py --variant nano --out weights/rf-detr-nano.rfdw \
-  --verify-image path/to/image.jpg --verify-out outputs
+# 2. 导出官方 RF-DETR 检测 (nano / small / medium) 或实例分割 (seg-nano / seg-small / seg-medium) 扁平权重与 Golden 校验包
+python3 tools/export_rfdw.py --variant small --out weights/rf-detr-small.rfdw \
+  --verify-image path/to/image.jpg --verify-out outputs/small
+python3 tools/export_rfdw.py --variant seg-small --out weights/rf-detr-seg-small.rfdw \
+  --verify-image path/to/image.jpg --verify-out outputs/seg-small
 
 # 3. 一键推送至目标设备并在 env -i 零环境变量/零动态库下完成硬件验证
 ./scripts/deploy_and_verify.sh user@jetson-host
 
-# 4. 复现 Uncuda vs 官方 CUDA 10.2 + cuBLAS + cuDNN (+ TensorRT 8.2) 五栈对比评测
+# 4. 或在实机上直接执行零 CUDA 实例分割推理 + 掩码渲染 + 硬件 PTIMER 剖析
+env -i ./uncuda segment --weights rf-detr-seg-small.rfdw --image input.ppm \
+  --out segmented.png --golden pytorch_golden.json --warmup 3 --iters 10 --profile
+
+# 5. 复现 Uncuda vs 官方 CUDA 10.2 + cuBLAS + cuDNN (+ TensorRT 8.2) 五栈对比评测
 ./scripts/bench_official_cuda.sh user@jetson-host
 ```
 
@@ -130,7 +160,7 @@ python3 tools/export_rfdw.py --variant nano --out weights/rf-detr-nano.rfdw \
 
 ## Roadmap（演进路线图）
 
-- [x] **RF-DETR (`rf-detr-nano`) 零 CUDA 裸 SASS 静态图引擎 (`GM20B sm_53`)** — 158-QMD 单次 `GPFIFO` 提交、双缓冲 `HFMA2` + `K_SEG=64` FP32 主累加、`BR=64` FlashAttention-2，实机 `205.10 ms` / `66.00 MiB` 全面击败官方 `cuBLAS` 与 `TensorRT 8.2`。
+- [x] **RF-DETR (`Nano` / `Small` / `Medium`) & RF-DETR-Seg (`Seg-Nano` / `Seg-Small` / `Seg-Medium`) 零 CUDA 裸 SASS 静态图引擎 (`GM20B sm_53`)** — 158~231 QMD 单次 `GPFIFO` 提交、双缓冲 `HFMA2` + `K_SEG=64` FP32 主累加、`BR=64` FlashAttention-2、`LDG.128` 向量化双线性上采样 / `3×3` Depthwise Conv / 分块掩码点积核函数，全系列仅需 `64 ~ 114 MiB` `nvmap` 统一内存。
 - [ ] **YOLO12 模型支持** — 支持新一代注意力架构实时检测器 **YOLO12**（`Area Attention` + `R-ELAN` 裸 SASS 融合核函数与单条静态 Pushbuffer 端到端推理）。
 - [ ] **数据中心独立显卡支持：NVIDIA Tesla V100 (`GV100 sm_70`)** — 打通 PCIe dGPU Linux `nvidia.ko` / `nvidia-uvm` Resource Manager (`RM`) `ioctl` 通道直驱、HBM2 显存页表管理、`QMD v02` 描述符及 Volta Tensor Core (`HMMA.884`) 裸 SASS 矩阵加速。
 - [ ] **新一代 Jetson 架构扩展 (`GV11B sm_72` Xavier & `GA10B sm_87` Orin)** — 支持 L4T R36 `/dev/nvgpu/igpu0/*` `USERMODE_SUBMIT` 用户态 MMIO 门铃直写（稳态每帧 **0 系统调用**）与 Ampere Tensor Core `mma.sync` 裸 SASS 算子包。

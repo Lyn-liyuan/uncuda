@@ -160,6 +160,7 @@ pub struct TensorGpuSlice {
     pub byte_len: u64,
     pub ndim: u32,
     pub dims: [u32; 4],
+    pub reserved: [u32; 2],
     pub packed_f16: bool,
 }
 
@@ -196,6 +197,7 @@ struct PlannedTensor {
     dst_byte_len: usize,
     ndim: u32,
     dims: [u32; 4],
+    reserved: [u32; 2],
     packed_f16: bool,
     op: SlabPlanOp,
 }
@@ -298,6 +300,7 @@ impl LoadedFlatWeights {
                     dst_byte_len: w_dst_len,
                     ndim: 2,
                     dims: [n_qkv as u32, k_qkv as u32, 0, 0],
+                    reserved: [0, 0],
                     packed_f16: can_pack,
                     op: SlabPlanOp::FusedQkvWeight {
                         q: qw,
@@ -317,6 +320,7 @@ impl LoadedFlatWeights {
                     dst_byte_len: raw_qkv_b,
                     ndim: 1,
                     dims: [n_qkv as u32, 0, 0, 0],
+                    reserved: [0, 0],
                     packed_f16: false,
                     op: SlabPlanOp::FusedQkvBias {
                         q: qb,
@@ -346,7 +350,7 @@ impl LoadedFlatWeights {
                 } else {
                     None
                 }
-            } else if name.ends_with(".weight") && entry.ndim == 2 {
+            } else if name.ends_with(".weight") && !name.ends_with(".dwconv.weight") && entry.ndim == 2 {
                 let n = entry.dims[0] as usize;
                 let k = entry.dims[1] as usize;
                 if n >= 32 && (n % 32 == 0) && (k % 16 == 0) {
@@ -371,6 +375,7 @@ impl LoadedFlatWeights {
                 dst_byte_len: dst_len,
                 ndim: entry.ndim,
                 dims: entry.dims,
+                reserved: entry.reserved,
                 packed_f16: pack_2d.is_some(),
                 op: SlabPlanOp::Single { entry, pack_2d },
             });
@@ -461,6 +466,7 @@ impl LoadedFlatWeights {
                         byte_len: p.dst_byte_len as u64,
                         ndim: p.ndim,
                         dims: p.dims,
+                        reserved: p.reserved,
                         packed_f16: p.packed_f16,
                     },
                 );
@@ -489,6 +495,10 @@ impl LoadedFlatWeights {
             .get(name)
             .copied()
             .ok_or_else(|| format!("missing required weight tensor `{name}` in .rfdw"))
+    }
+
+    pub fn contains(&self, name: &str) -> bool {
+        self.tensors.contains_key(name)
     }
 
     pub fn tensor_count(&self) -> usize {

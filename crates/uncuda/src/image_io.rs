@@ -20,6 +20,8 @@ pub struct BoxAnnotation {
     pub y2: f32,
     pub label: String,
     pub color: [u8; 3],
+    /// Optional binary instance segmentation mask (`width * height` row-major `0` / `1`).
+    pub mask: Option<Vec<u8>>,
 }
 
 impl RgbImage {
@@ -258,6 +260,66 @@ impl RgbImage {
     }
 
     pub fn draw_annotations(&mut self, boxes: &[BoxAnnotation]) {
+        let w = self.width as usize;
+        let h = self.height as usize;
+        let total_px = w * h;
+
+        // Pass 1: Render translucent alpha-blended instance masks + crisp 2px instance contours
+        // (back-to-front so higher-ranked detections sit cleanly above lower-ranked ones).
+        for b in boxes.iter().rev() {
+            let Some(ref mask) = b.mask else { continue };
+            if mask.len() != total_px {
+                continue;
+            }
+            let edge_color = [
+                (((b.color[0] as u16) * 3 + 255) / 4) as u8,
+                (((b.color[1] as u16) * 3 + 255) / 4) as u8,
+                (((b.color[2] as u16) * 3 + 255) / 4) as u8,
+            ];
+            for y in 0..h {
+                let row_off = y * w;
+                for x in 0..w {
+                    let idx = row_off + x;
+                    if mask[idx] == 0 {
+                        continue;
+                    }
+                    // Check 2px neighborhood for crisp instance boundary contour
+                    let is_contour = x < 2
+                        || y < 2
+                        || x + 2 >= w
+                        || y + 2 >= h
+                        || mask[idx - 1] == 0
+                        || mask[idx + 1] == 0
+                        || mask[idx - w] == 0
+                        || mask[idx + w] == 0
+                        || mask[idx - 2] == 0
+                        || mask[idx + 2] == 0
+                        || mask[idx - 2 * w] == 0
+                        || mask[idx + 2 * w] == 0;
+                    let off = idx * 3;
+                    if is_contour {
+                        self.rgb[off] = edge_color[0];
+                        self.rgb[off + 1] = edge_color[1];
+                        self.rgb[off + 2] = edge_color[2];
+                    } else {
+                        // 45% instance color alpha blend
+                        self.rgb[off] =
+                            (((self.rgb[off] as u32) * 141 + (b.color[0] as u32) * 115 + 128) >> 8)
+                                as u8;
+                        self.rgb[off + 1] = (((self.rgb[off + 1] as u32) * 141
+                            + (b.color[1] as u32) * 115
+                            + 128)
+                            >> 8) as u8;
+                        self.rgb[off + 2] = (((self.rgb[off + 2] as u32) * 141
+                            + (b.color[2] as u32) * 115
+                            + 128)
+                            >> 8) as u8;
+                    }
+                }
+            }
+        }
+
+        // Pass 2: Render 3px bounding boxes and crisp 2x pixel-font label banners on top.
         for b in boxes {
             let x1 = (b.x1.round() as i32).clamp(0, (self.width as i32) - 1);
             let y1 = (b.y1.round() as i32).clamp(0, (self.height as i32) - 1);

@@ -25,6 +25,9 @@ pub enum KernelId {
     MsDeformAttnSampling = 12,
     MsDeformCaFused = 13,
     TopKDecodePostproc = 14,
+    BilinearUpsampleNhwc = 15,
+    DepthwiseConv3x3Nhwc = 16,
+    SegMaskLogits = 17,
 }
 
 /// Hardware resource table and stripped machine-code slices for a single GPU kernel.
@@ -136,7 +139,7 @@ mod tests {
 
     #[test]
     fn verify_all_embedded_bare_sass_kernels() {
-        assert_eq!(ALL_KERNELS.len(), 15);
+        assert_eq!(ALL_KERNELS.len(), 18);
         for spec in &ALL_KERNELS {
             // Confirm ELF shell is completely stripped (must NOT begin with 0x7F 'E' 'L' 'F')
             assert!(spec.sass.len() >= 192, "{} SASS too small ({})", spec.name, spec.sass.len());
@@ -208,6 +211,18 @@ mod tests {
         assert_eq!(
             kernel_spec(KernelId::TopKDecodePostproc).param_cbank_size as usize,
             core::mem::size_of::<TopKPostprocParams>()
+        );
+        assert_eq!(
+            kernel_spec(KernelId::BilinearUpsampleNhwc).param_cbank_size as usize,
+            core::mem::size_of::<BilinearUpsampleNhwcParams>()
+        );
+        assert_eq!(
+            kernel_spec(KernelId::DepthwiseConv3x3Nhwc).param_cbank_size as usize,
+            core::mem::size_of::<DepthwiseConv3x3NhwcParams>()
+        );
+        assert_eq!(
+            kernel_spec(KernelId::SegMaskLogits).param_cbank_size as usize,
+            core::mem::size_of::<SegMaskLogitsParams>()
         );
 
         let (prog, _c2, offsets) = pack_program_and_const2_regions();
