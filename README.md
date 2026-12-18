@@ -1,0 +1,215 @@
+<div align="center">
+
+# Uncuda
+
+### **Un-CUDA your GPU.**
+
+**100% Pure Rust · Bare SASS Machine Code · Direct Linux Kernel `ioctl` / `GPFIFO` / `QMD`**  
+*Zero `libcuda.so` · Zero `cuBLAS` · Zero `cuDNN` · Zero `TensorRT` · Zero `libc`*
+
+[![License: Apache-2.0](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](LICENSE)
+[![Language: 100% Rust](https://img.shields.io/badge/Rust-100%25_%23!%5Bno__std%5D_%2B_musl-orange.svg)](Cargo.toml)
+[![CUDA Runtime: 0 Bytes](https://img.shields.io/badge/Userspace_CUDA-0_Bytes-brightgreen.svg)](#benchmark-showdown-uncuda-vs-official-nvidia-cuda--tensorrt)
+[![Binary Size: 793 KiB](https://img.shields.io/badge/Static_ELF-793_KiB-blueviolet.svg)](#quick-start)
+
+**English** | **[简体中文](README_CN.md)**
+
+</div>
+
+---
+
+What happens when you rip out the entire **1.2 GB** userspace NVIDIA CUDA runtime, `cuBLAS`, `cuDNN`, `TensorRT`, and even `libc` — and drive an NVIDIA GPU directly from a **`793 KiB`** pure-Rust static binary via raw ARM64 `svc #0` syscalls, `/dev/nvmap` + `/dev/nvgpu` kernel `ioctl`s, `QMD` hardware descriptors, a single static `GPFIFO` pushbuffer, and stripped bare **SASS** machine code?
+
+**It runs `1.26×–1.29×` faster than NVIDIA's official `cuBLAS + cuDNN` and `TensorRT 8.2`, boots in `0.71 s`, matches PyTorch FP32 Golden boxes to `IoU > 0.9997`, and uses `15×–21×` less physical RAM (`66 MiB` vs `1,006–1,379 MiB`).**
+
+<div align="center">
+  <img src="assets/rfdetr_gm20b_detected.jpg" alt="Uncuda Zero-CUDA RF-DETR Real-Silicon Detection on NVIDIA GM20B" width="640" />
+  <p><em>Actual output produced on NVIDIA GM20B (<code>sm_53</code>) under <code>env -i ./uncuda detect</code> with <strong>zero dynamic libraries</strong> loaded (<code>PERSON 95.1%</code> IoU=0.999772, <code>SKIS 80.8%</code> IoU=0.999777 vs official PyTorch FP32).</em></p>
+</div>
+
+```text
+$ file ./uncuda && ldd ./uncuda
+./uncuda: ELF 64-bit LSB executable, ARM aarch64, version 1 (SYSV), statically linked, stripped
+        not a dynamic executable
+
+$ env -i ./uncuda detect --weights rf-detr-nano.rfdw --image input.ppm --out detected.png --golden pytorch_golden.json --warmup 3 --iters 10
+=== [uncuda] Zero-CUDA Static-Pushbuffer RF-DETR Inference ===
+  Chip / SM      : gm20b (sm_53, compute_class=0xb1c0)
+  Model Config   : res=384x384 patch=16 win=2 | enc=12Lx384d (6h) | dec=2Lx256d (ffn=2048) | queries=300 classes=91
+  Static Graph   : 158 QMDs chained in 1 Pushbuffer (1621 words = 6.33 KiB) | weights=52.07 MiB packed (from 102.44 MiB FP32, 256 tensors) | arena=10.17 MiB
+  Setup Timing   : gpu_ctx=32.75 ms | weights_stream+pack=363.68 ms | graph_compile+upload=11.89 ms
+  GPU Latency    : warmup=304.10 ms | steady (10 runs, 1 GPFIFO kickoff/run): min=204.80 ms, p50=205.13 ms, mean=205.10 ms, max=205.35 ms (4.88 FPS)
+  Physical Mem   : sys_mem_delta=66.00 MiB | nvmap_live=64.08 MiB (peak=64.08 MiB: weights=52.07 + arena=10.17 + io=0.78 + qmd/ctrl=1.06 MiB) | proc VmHWM=65.73 MiB
+
+  Top-0  person     (cls=1 ) | query GPU=0   Ref=0   | score GPU=0.951252 Ref=0.950860 (|d|=3.92e-4) | max_px_err=0.021px | IoU=0.999772
+  Top-1  skis       (cls=35) | query GPU=1   Ref=1   | score GPU=0.807915 Ref=0.807536 (|d|=3.79e-4) | max_px_err=0.008px | IoU=0.999777
+  Golden Verdict : PASS (Layer-by-layer & End-to-End detections match official PyTorch FP32!)
+```
+
+---
+
+## Benchmark Showdown: Uncuda vs. Official NVIDIA CUDA & TensorRT
+
+All measurements were taken sequentially with exclusive GPU access on the exact same physical board (**NVIDIA Jetson Nano Developer Kit**, `Tegra X1 GM20B sm_53`, 128 CUDA Cores @ 921.6 MHz, `4 GiB` unified LPDDR4, L4T R32.7.2 / JetPack 4.6.2, `MAXN` power mode), running end-to-end **`RF-DETR Nano` (`384×384`)** from raw `640×425` RGB input in unified DRAM to synchronized `Top-K` bounding boxes (`warmup=3, iters=10`).
+
+### 1. End-to-End Latency, Cold Start & Total Physical Memory
+
+| Inference Stack | Binary & Runtime Dependencies | Steady-State Latency (`10` runs)<br>`min` / **`p50`** / **`mean`** / `max` | Throughput | **Total Unified Physical RAM**<br>*(`sys_mem_delta` / `VmHWM`)* | Cold Start<br>*(Init + 1st Frame)* | `Top-0` / `Top-1`<br>PyTorch `IoU` |
+|---|---|---|---|---|---|---|
+| **`Uncuda` (`v0.1`, Bare SASS `HFMA2`)**<br>*158 QMDs in 1 static GPFIFO Pushbuffer* | **`793 KiB`** static musl ELF<br>(**`0`** `.so` libraries) | `204.80` / **`205.13`** / **`205.10`** / `205.35 ms` | **`4.88 FPS`**<br>*(Fastest)* | **`66.00 MiB`** (**`1.0×`**)<br>*(`1.67%` of 4 GiB board)* | **`0.71 s`**<br>*(`0.41s` + `0.30s`)* | **`0.999772`**<br>**`0.999777`** |
+| **Official CUDA 10.2 + cuBLAS + cuDNN**<br>*(Native C++/CUDA, Fused QKV)* | `258 KiB` ELF + **`>750 MiB`**<br>`libcudart` / `libcublas` / `libcudnn` | `257.69` / **`258.52`** / **`258.37`** / `259.17 ms` | `3.87 FPS` | **`1,005.98 MiB`** (**`15.2×`**)<br>*(`VmHWM=1,011.47 MiB`)* | `4.14 s`<br>*(`2.58s` + `1.56s`)* | `0.999993`<br>`0.999999` |
+| **Official CUDA 10.2 + cuBLAS + cuDNN**<br>*(Native C++/CUDA, Standard 3×Q/K/V)* | `258 KiB` ELF + **`>750 MiB`**<br>`libcudart` / `libcublas` / `libcudnn` | `258.21` / **`258.77`** / **`258.69`** / `259.45 ms` | `3.87 FPS` | **`971.14 MiB`** (**`14.7×`**)<br>*(`VmHWM=998.96 MiB`)* | `4.17 s`<br>*(`2.56s` + `1.61s`)* | `0.999993`<br>`0.999999` |
+| **Official TensorRT 8.2.1.9 (FP32)**<br>*(`libnvinfer8` clean deserialized runtime)* | **`>1.2 GiB`** `.so` +<br>**`206.89 MiB`** `.engine` | `261.08` / **`262.71`** / **`262.66`** / `264.21 ms` | `3.81 FPS` | **`1,379.39 MiB`** (**`20.9×`**)<br>*(Build peak: `1,991.35 MiB`)* | `6.70 s` cached<br>*(`121.8 s` build)* | `0.999993`<br>`0.999998` |
+| **Official TensorRT 8.2.1.9 (FP16)**<br>*(`BuilderFlag::kFP16` deserialized runtime)* | **`>1.2 GiB`** `.so` +<br>**`204.91 MiB`** `.engine` | `261.07` / **`264.67`** / **`264.82`** / `267.46 ms` | `3.78 FPS` | **`1,061.14 MiB`** (**`16.1×`**)<br>*(Build peak: `1,966.20 MiB`)* | `5.14 s` cached<br>*(`239.6 s` build)* | `0.999824`<br>`0.998604` |
+
+> **Full reproducible harness & methodology**: Both our bare-SASS engine and the 2,400-line native C++ official CUDA/cuBLAS/cuDNN/TensorRT benchmark harness (`tools/cuda_official_bench.cu` + `scripts/bench_official_cuda.sh`) live right in this repository. See [`docs/CUDA_BENCHMARK.md`](docs/CUDA_BENCHMARK.md) for full details.
+
+### 2. Silicon Stage Breakdown: Hardware `PTIMER` vs. `CUDA Event`
+
+| Pipeline Stage | **`Uncuda` (`158` QMDs)**<br>*64-bit GPU `PTIMER`* | **Official `CUDA + cuBLAS + cuDNN`**<br>*QKV-Fused `cudaEvent`* | Delta | Why Uncuda Wins |
+|---|---|---|---|---|
+| **1. Stem** (`Resize + Norm + Im2Col + Proj`) | **`2.27 ms`** | `3.11 ms` | **`-0.84 ms` (`1.37×`)** | Fused bilinear `Im2Col` + double-buffered `HFMA2` patch projection |
+| **2. DINOv2 12-Layer ViT Backbone** | **`167.82 ms`** | `217.42 ms` | **`-49.60 ms` (`1.30×`)** | Paired-FP16 `HFMA2` (`471.9 GFLOPS` pipe) breaks `cuBLAS` FP32 `235.9 GFLOPS` ceiling + `BR=64` FlashAttention-2 eliminates `[B,H,S,S]` DRAM round-trips |
+| **3. P4 `C2f` Multi-Scale Projector** | `14.10 ms` | **`10.86 ms`** | `+3.24 ms` | Zero-workspace `HFMA2` Implicit-GEMM `3×3` conv (`10.43 ms`) vs `cuDNN` Winograd `F(2×2,3×3)` (`1.56 MiB` workspace) |
+| **4. Two-Stage Proposal Selection** | `3.57 ms` | `3.45 ms` | `+0.12 ms` | Parity |
+| **5. Deformable Transformer Decoder (2L)** | **`14.59 ms`** | `19.30 ms` | **`-4.71 ms` (`1.32×`)** | Double-buffered `HFMA2` FFN + single-kernel `ms_deform_ca_fused_kernel` (`0.747 ms` total) |
+| **6. Detection Heads + NMS-Free Top-K** | **`3.21 ms`** | `3.33 ms` | **`-0.12 ms`** | Full IEEE-754 `FP32` heads preserve exact confidence scores & box coordinates |
+| **Total End-to-End GPU Time** | **`205.56 ms`** *(Wall `205.10 ms`)* | **`257.48 ms`** *(Wall `258.37 ms`)* | **`-53.27 ms` (`1.26×`)** | **1 kernel `ioctl` per frame vs. ~260+ userspace CUDA driver launches** |
+
+---
+
+## How Uncuda Works
+
+```mermaid
+flowchart LR
+    subgraph RUST["1. Build-Time: Pure Rust -> Bare SASS"]
+        K["#![no_std] Rust + Inline PTX 6.5<br/>(crates/rfdetr-kernels)"] --> PTX["rustc --target nvptx64-nvidia-cuda<br/>+ ptxas -O3"]
+        PTX --> ELF["Pure-Rust Cubin ELF Stripper<br/>(0 objcopy / 0 CUDA SDK at runtime)"]
+        ELF --> BLOB["include_bytes!() Bare .sass + c[0x2]<br/>(< 96 KiB total machine code)"]
+    end
+
+    subgraph HAL["2. Init-Time: Zero-libc Kernel UAPI (svc #0)"]
+        BLOB --> NVMAP["/dev/nvmap Unified Physical DRAM<br/>(64.08 MiB total: Weights + Arena + QMD)"]
+        W[".rfdw Flat Weights"] -- "NEON fcvtn stream-pack<br/>102.4 -> 52.1 MiB" --> NVMAP
+        NVMAP --> SMMU["/dev/nvhost-as-gpu 40-bit SMMU<br/>Prog 0x0e_0000_0000 | Data 0x0f_0000_0000"]
+        SMMU --> PB["158 Static QMD v01.07 Descriptors<br/>+ 1 Chained GPFIFO Pushbuffer (6.33 KiB)"]
+    end
+
+    subgraph EXEC["3. Steady-State Frame: 1 Syscall, 0 CPU Intervention"]
+        IMG["RGB / NV12 Frame in Unified RAM"] --> KICK["1x SUBMIT_GPFIFO ioctl"]
+        KICK --> CHAIN["QMD #0 -> HW RELEASE0 -> PFIFO ACQUIRE -> ... -> QMD #157"]
+        CHAIN --> OUT["Zero-Copy TopKOutputPage<br/>Direct Rust Struct Read"]
+    end
+```
+
+### 1. Zero-`libc` Direct Kernel UAPI (`svc #0` -> `/dev/nvmap` + `/dev/nvgpu`)
+Instead of linking `libcuda.so`, `libcudart.so`, or even `libc`, [`crates/tegra-nvgpu-hal`](crates/tegra-nvgpu-hal) issues raw ARM64 `svc #0` Linux syscalls (`openat`, `ioctl`, `mmap`, `ppoll`) directly against NVIDIA's open kernel device nodes (`/dev/nvmap`, `/dev/nvhost-ctrl-gpu`, `/dev/nvhost-as-gpu`, `/dev/nvhost-tsg-gpu`, `/dev/nvhost-gpu`, with automatic topology detection for L4T R36 `/dev/nvgpu/igpu0/*`):
+- **Unified 40-bit SMMU Virtual Address Space**: Maps stripped SASS instructions (`0x0e_0000_0000`), `c[0x0]` constant banks, `QMD v01.07` launch descriptors, packed weights, and the activation arena (`0x0f_0000_0000`) once at startup.
+- **Single-Kickoff Static Pushbuffer**: All **158** operator launches across RF-DETR are pre-encoded into a **6.33 KiB** `GPFIFO` command stream. Inter-layer dependencies are enforced inside the GPU front-end command processor via hardware `QMD RELEASE0` write-backs paired with `PFIFO SEMAPHORE_ACQUIRE` and `INVALIDATE_SHADER_CACHES` methods — **zero CPU thread wakeups and zero userspace driver overhead between layers**.
+
+### 2. Why Uncuda Beats `cuBLAS` and `TensorRT 8.2` on `GM20B (sm_53)`
+- **Breaking the FP32 Ceiling**: Maxwell `GM20B` has no Tensor Cores (`sm_70+`). `cuBLAS` FP32 (`maxwell_sgemm_128x64`) is hard-capped by the single-precision FMA pipe at **`235.93 GFLOPS`** (`258.37 ms`). Meanwhile, TensorRT 8.2's tactic profiler on `sm_53` lacks fused paired-FP16 tactics for 3D ViT `MatMul` nodes and avoids `FP32 <-> FP16` reformat penalties by keeping a `204.9 MiB` mostly-FP32 engine (`264.82 ms`).
+- **Hand-Scheduled Bare-SASS `HFMA2` (`fma.rn.f16x2`) + `K_SEG=64` Master FP32 Accumulation**: In [`crates/rfdetr-kernels`](crates/rfdetr-kernels), our double-buffered `64×64×16` GEMM and `3×3` Implicit-GEMM kernels pack activations on-the-fly in shared memory and stream pre-tiled `f16` weights via 128-bit `LDG.128` vector loads into paired `HFMA2` outer products (`471.86 GFLOPS` peak math pipe, `94–96` registers, `9,216 B` SMEM -> **5 concurrent CTAs / 640 active threads per SMM**, verified `0` `PRMT` byte-permutes and `0` stack spills). Every `K_SEG = 64` (`4` tiles), `f16x2` partial registers flush into **32 IEEE-754 `FP32` master accumulators**, completely preventing FP16 accumulation drift while LayerNorm, Online Softmax, positional encodings, and final class/box heads stay in native `FP32`.
+- **`BR=64 × BC=16` `f16`-SMEM FlashAttention-2**: Holds `4` queries/thread in registers, packs `Q` and `K` tiles as `f16x2` in shared memory for `HFMA2` `QK^T`, and runs full `FP32` online-rescaled Softmax + `PV`, cutting global `K/V` memory traffic in half (`68.49 ms -> 50.16 ms`).
+
+### 3. Why Uncuda Uses Only `66.00 MiB` Total Physical RAM (`15×–21×` Smaller)
+- **Eliminating the `~800 MiB–1.1 GiB` CUDA Library Fatbin Tax**: Calling `cublasCreate()` + `cudnnCreate()` + `createInferRuntime()` decompresses thousands of multi-arch SASS fatbins and host module tables into private process anonymous memory (`RssAnon = 675–1,015 MiB` + `RssFile = 279–400 MiB`). Uncuda embeds **only the 15 bare-SASS kernels it actually executes (`< 96 KiB`)**; process `RssAnon` is **`0.94 MiB`**.
+- **Single-Slab Streaming QKV Fusion + ARMv8 NEON Tile Packing (`122.7 -> 52.07 MiB`)**: [`weights.rs`](crates/uncuda/src/weights.rs) streams `.rfdw` tensors through a reusable `~1.7 MiB` scratch buffer (dropped immediately after load), fuses 12-layer DINOv2 Q/K/V weights on the fly, and hardware-converts weights via ARMv8 NEON `vcvt_f16_f32` (`fcvtn`) in `363.68 ms` with **zero transient `nvmap` spike** (`nvmap_peak == nvmap_live == 64.08 MiB`).
+- **Topological Liveness Arena Reuse (`28.32 -> 10.17 MiB`)**: Stem `im2col`, DINOv2 ping-pong hidden states, `C2f` bottleneck activations, and Deformable Decoder scratch buffers alias across disjoint execution stages inside a single **`10.17 MiB`** `nvmap` buffer.
+
+---
+
+## Workspace Architecture
+
+```text
+uncuda/
+├── .cargo/config.toml          # Zero-C-toolchain rust-lld static aarch64-unknown-linux-musl config
+├── LICENSE                     # Apache License 2.0
+├── assets/                     # Real-silicon GM20B detection output showcase
+├── docs/
+│   ├── ARCHITECTURE.md         # Zero-copy SMMU VA layout, static Pushbuffer & subsystem specs
+│   ├── HARDWARE_SURVEY.md      # Tegra /dev/nvmap + /dev/nvhost-*-gpu UAPI & QMD v01.07 silicon survey
+│   └── CUDA_BENCHMARK.md       # Full 5-stack speed & unified physical DRAM benchmark report
+├── scripts/
+│   ├── deploy_and_verify.sh    # Cross-build, ELF/ldd zero-dependency audit & remote silicon verification
+│   └── bench_official_cuda.sh  # Timeout-guarded Uncuda vs. cuBLAS/cuDNN/TensorRT 8.2 benchmark runner
+├── tools/
+│   ├── export_rfdw.py          # Official RF-DETR checkpoint -> .rfdw v2 flat weights & PyTorch Golden exporter
+│   ├── export_trt82_onnx.py    # TensorRT 8.2 ONNX exporter (static zero-pad bilinear gather + constant folding)
+│   └── cuda_official_bench.cu  # Native C++ Official CUDA + cuBLAS + cuDNN + TensorRT 8.2 reference runner
+└── crates/
+    ├── rfdetr-abi/             # #![no_std] #[repr(C)] Host <-> GPU constant-bank ABI & SMMU memory map
+    ├── rfdetr-kernels/         # #![no_std] nvptx64-nvidia-cuda pure Rust + inline PTX 6.5 GPU kernels
+    ├── rfdetr-sass-pack/       # Pure-Rust ELF64 Cubin stripper + prebuilt/sm_53 bare-SASS cache
+    ├── tegra-nvgpu-hal/        # Zero-libc ARM64 svc #0 syscall HAL (/dev/nvmap, /dev/nvgpu, QMD, GPFIFO)
+    ├── tegra-media-io/         # Pure-Rust zero-FFmpeg RTSP/RTP H.264/H.265 depacketizer & NVDEC DMA-BUF ring
+    └── uncuda/                 # Static Zero-CUDA inference engine, PTIMER silicon profiler & CLI
+```
+
+---
+
+## Quick Start
+
+### 1. Build Out-of-the-Box (No CUDA Toolkit Required!)
+Verified stripped bare-SASS binaries for `sm_53` are checked into [`crates/rfdetr-sass-pack/prebuilt/sm_53/`](crates/rfdetr-sass-pack/prebuilt/sm_53), so you can run all unit tests and cross-compile the pure-static ARM64 Linux binary on macOS or Linux **without installing CUDA**:
+
+```bash
+# Run offline unit tests (QMD v01.07 bitfields, VA allocator, ELF SASS stripper, NEON f16 tile packer, RTSP)
+cargo test --workspace
+
+# Cross-compile the 793 KiB 100% static Zero-CUDA ARM64 binary (uses rust-lld, zero C cross-compiler needed)
+rustup target add aarch64-unknown-linux-musl
+cargo build --release --target aarch64-unknown-linux-musl -p uncuda
+```
+
+*(Optional)* If you modify GPU kernels in [`crates/rfdetr-kernels`](crates/rfdetr-kernels), `build.rs` automatically recompiles `#![no_std]` Rust -> PTX -> bare SASS using either a local `PTXAS=/path/to/ptxas` or a target board over SSH (`UNCUDA_PTXAS_SSH=user@jetson-host`).
+
+### 2. Export `.rfdw` Flat Weights & Run on Real Silicon
+
+```bash
+# Export official RF-DETR Nano weights (.rfdw v2) and optional PyTorch FP32 Golden verification bundle
+python3 tools/export_rfdw.py --variant nano --out weights/rf-detr-nano.rfdw \
+  --verify-image path/to/image.jpg --verify-out outputs
+
+# One-command static ELF audit (`ldd` + `env -i`) & end-to-end GPU inference on your Jetson board
+./scripts/deploy_and_verify.sh user@jetson-host
+
+# Or run directly on the target device with empty environment (`env -i`) and hardware 64-bit PTIMER profiling:
+env -i ./uncuda detect \
+  --weights rf-detr-nano.rfdw \
+  --image input.ppm \
+  --out detected.png \
+  --golden pytorch_golden.json \
+  --warmup 3 --iters 10 --profile
+```
+
+### 3. Reproduce the Official CUDA / cuBLAS / cuDNN / TensorRT 8.2 Benchmark
+
+```bash
+# Compare Uncuda against native Official CUDA + cuBLAS + cuDNN on the same device
+./scripts/bench_official_cuda.sh user@jetson-host
+
+# Include Official TensorRT 8.2 FP32 & FP16 deserialized runtime benchmarks
+python3 tools/export_trt82_onnx.py --variant nano --out-dir /tmp/rfdetr_trt82_onnx
+WITH_TRT=1 RFDETR_ONNX=/tmp/rfdetr_trt82_onnx/rfdetr-nano.onnx ./scripts/bench_official_cuda.sh user@jetson-host
+```
+
+---
+
+## Roadmap
+
+- [x] **RF-DETR (`rf-detr-nano`) End-to-End Bare-SASS Engine (`GM20B sm_53`)** — 158-QMD single static `GPFIFO` pushbuffer, double-buffered `HFMA2` + `K_SEG=64` FP32 master accumulation, `BR=64` FlashAttention-2, `205.10 ms` (`1.26×–1.29×` faster than `cuBLAS`/`TensorRT 8.2`), `66.00 MiB` total RAM.
+- [ ] **YOLO12 Bare-SASS Static Pushbuffer Support** — End-to-end Zero-CUDA bare-SASS execution for attention-centric real-time **YOLO12** (`Area Attention` + `R-ELAN` fused kernels + NMS-free / hardware Top-K post-processing).
+- [ ] **Datacenter PCIe GPUs: NVIDIA Tesla V100 (`GV100 sm_70`)** — Direct Linux `nvidia.ko` / `nvidia-uvm` Resource Manager (`RM`) `ioctl` channel & HBM2 VA management, `QMD v02` descriptors, and bare-SASS Volta Tensor Core (`HMMA.884.F32.F32`) matrix kernels without userspace CUDA.
+- [ ] **Next-Gen Tegra SoCs (`GV11B sm_72` Xavier & `GA10B sm_87` Orin)** — L4T R36 `/dev/nvgpu/igpu0/*` `USERMODE_SUBMIT` MMIO doorbell submission (0 kernel syscalls per frame!) and Ampere Tensor Core (`mma.sync.aligned.m16n8k16`) bare-SASS packs.
+- [ ] **Zero-Copy Live Video Pipeline** — End-to-end RTSP/RTP H.264/H.265 -> Tegra `NVDEC` `NV12 DMA-BUF` -> `nv12_patch_embed_kernel` zero-CPU-pixel streaming inference.
+
+---
+
+## Inspiration & Acknowledgments
+
+Inspired by [`alesha-pro/llm.asm`](https://github.com/alesha-pro/llm.asm), [`tinygrad`](https://github.com/tinygrad/tinygrad)'s direct driver runtimes (`NV=1`), and NVIDIA's open-source Linux Tegra/GPU kernel UAPI headers.
+
+## License
+
+Licensed under the **[Apache License, Version 2.0](LICENSE)**.

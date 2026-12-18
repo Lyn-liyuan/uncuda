@@ -1,0 +1,12 @@
+[package]
+name = "tegra-media-io"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Pure Rust zero-FFmpeg RTSP/RTP H.264/H.265 depacketizer and Tegra NVDEC/V4L2 NV12 DMA-BUF zero-copy ring"
+
+[lib]
+path = "src/lib.rs"
+
+[dependencies]
+tegra-nvgpu-hal = { path = "../tegra-nvgpu-hal" }

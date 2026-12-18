@@ -1,0 +1,11 @@
+# Zero-C / Zero-GCC cross-compilation configuration for Tegra ARM64 Linux.
+# Links a 100% static ELF (`statically linked`, 0 dynamic shared libraries)
+# using Rust's built-in `rust-lld` without requiring a C cross-toolchain.
+
+[target.aarch64-unknown-linux-musl]
+linker = "rust-lld"
+rustflags = [
+    "-C", "target-feature=+crt-static,+neon",
+    "-C", "relocation-model=static",
+    "-C", "link-self-contained=yes",
+]

@@ -1,0 +1,22 @@
+[package]
+name = "uncuda"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+description = "Uncuda (Un-CUDA your GPU) — 100% Pure Rust, Zero-CUDA bare-SASS GPU inference engine"
+
+[lib]
+name = "uncuda"
+path = "src/lib.rs"
+
+[[bin]]
+name = "uncuda"
+path = "src/main.rs"
+
+[dependencies]
+rfdetr-abi = { path = "../rfdetr-abi" }
+rfdetr-sass-pack = { path = "../rfdetr-sass-pack" }
+tegra-nvgpu-hal = { path = "../tegra-nvgpu-hal" }
+tegra-media-io = { path = "../tegra-media-io" }

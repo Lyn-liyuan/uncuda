@@ -1,0 +1,9 @@
+[package]
+name = "rfdetr-abi"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Shared #![no_std] #[repr(C)] Host <-> GPU ABI contract for Uncuda bare-SASS kernels"
+
+[lib]
+path = "src/lib.rs"

@@ -1,0 +1,13 @@
+[package]
+name = "tegra-nvgpu-hal"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Zero-libc pure Rust Tegra /dev/nvmap + /dev/nvgpu direct ioctl, SMMU, QMD, and static Pushbuffer HAL"
+
+[lib]
+path = "src/lib.rs"
+
+[dependencies]
+rfdetr-abi = { path = "../rfdetr-abi" }
+rfdetr-sass-pack = { path = "../rfdetr-sass-pack" }

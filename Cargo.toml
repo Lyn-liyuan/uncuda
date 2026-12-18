@@ -1,0 +1,29 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/rfdetr-abi",
+    "crates/rfdetr-sass-pack",
+    "crates/tegra-nvgpu-hal",
+    "crates/tegra-media-io",
+    "crates/uncuda",
+]
+# `crates/rfdetr-kernels` targets `nvptx64-nvidia-cuda` (`#![no_std]` + `abi_ptx`)
+# and is compiled automatically by `crates/rfdetr-sass-pack/build.rs` into bare SASS.
+exclude = [
+    "crates/rfdetr-kernels",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "Apache-2.0"
+authors = ["Uncuda Contributors"]
+repository = "https://github.com/Lyn-liyuan/uncuda"
+homepage = "https://github.com/Lyn-liyuan/uncuda"
+
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+strip = "symbols"

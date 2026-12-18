@@ -1,0 +1,19 @@
+[package]
+name = "rfdetr-kernels"
+version = "0.1.0"
+edition = "2024"
+license = "Apache-2.0"
+description = "#![no_std] nvptx64-nvidia-cuda pure Rust + inline PTX GPU kernels for Uncuda"
+
+[lib]
+crate-type = ["rlib"]
+path = "src/lib.rs"
+
+[dependencies]
+rfdetr-abi = { path = "../rfdetr-abi" }
+
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+panic = "abort"

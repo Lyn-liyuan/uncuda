@@ -1,0 +1,13 @@
+[package]
+name = "rfdetr-sass-pack"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Automated Rust nvptx64 -> ptxas -> stripped bare SASS machine-code pack & metadata manifest"
+build = "build.rs"
+
+[lib]
+path = "src/lib.rs"
+
+[dependencies]
+rfdetr-abi = { path = "../rfdetr-abi" }

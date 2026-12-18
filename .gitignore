@@ -1,0 +1,39 @@
+# Rust / Cargo build outputs
+target/
+**/*.rs.bk
+
+# Python virtualenvs & caches
+.venv/
+__pycache__/
+*.pyc
+
+# Local verification outputs & downloaded checkpoints
+weights/
+outputs/
+
+# Environment, credentials & secrets
+.env
+.env.*
+*.pem
+*.key
+
+# Model weights, media streams & large binary dumps
+*.onnx
+*.safetensors
+*.pt
+*.pth
+*.rfdw
+*.gguf
+*.mp4
+*.mkv
+*.h264
+*.h265
+*.hevc
+*.nv12
+*.yuv
+*.cubin
+
+# OS / Editor files
+.DS_Store
+*.swp
+*~
